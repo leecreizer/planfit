@@ -3,6 +3,7 @@ import { devact, devlog, recentActs } from './devlog';   // 개발 서버 기록
 import { applyNonStandard, autoPlan, upperBottomOf, FRIDGE_SPEC, fridgeSpec, STYLE_LABEL, widthsOf, wallBlocks, BASE_D, WALL_D, CORNER_D, COUNTER_D, type Candidate, type Frame, type Item } from './autoplan';
 import { buildKitchen, buildSplashes, setDoors, type KitchenObj } from './kitchen3d';
 import { splashLayout } from './splash';
+import { firstQuality } from './perf';
 import type { DoorPart } from './cabinet3d';
 import { doorGaps, loadCatalog, texUrl, usableDoors, type DoorDef, type GradeDef, type KitchenCatalog, type ModuleDef } from './kjlLib';
 import { DINING_SETS, DINING_SHAPES, buildDining, diningOf, diningPlace } from './dining3d';
@@ -12,11 +13,11 @@ import { INLET_INFO, MEP_ASSUME, SYS_COLOR, SYS_LABEL, SYS_LIST, mepAim, mepOf, 
 import { buildMep3d } from './mep3d';
 import {
   FIX_LABEL, FRIDGE_COLORS, ISLAND_LIMITS, ISLAND_STYLES, SPLASH_DEFAULT, LIVING_LIMITS, OPENING_INFO, WALL_NAMES, livingOf, nextWall, prevWall, viewWalls, wallName, clampOpening, nearestWall, wallFrame, loadDesign, anyWallName, isKitchenWall, nearestAnyWall, wallLine, wallRun, wallPoint, newId, type AnyWall, type InletKey, newOpening, saveDesign as storeDesign, wallLength, wallpaperOf,
-  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan,
+  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, type LampPos,
   type Clearance, type Design, type FixKey, type LayoutKind, type Opening, type OpeningKind, type StyleKind, type WallId, type WallSpace, type IslandStyle, type SplashCfg,
 } from './plan';
 import { buildRoom, liveOpening } from './room3d';
-import { CEILING_LIGHTS, OUTDOOR, QUALITY_TIERS, Stage, type CeilingLight, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind } from './scene';
+import { CEILING_LIGHTS, OUTDOOR, QUALITY_TIERS, Stage, type CeilingLight, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind, type ViewLook } from './scene';
 import { POST_DEFAULTS, type PostSettings } from './render/raster';
 import * as THREE from 'three';
 import { applyPrompt } from './prompt';
@@ -34,6 +35,8 @@ const cat: KitchenCatalog = await loadCatalog();
 const d: Design = loadDesign();
 let cands: Candidate[] = [];
 let current: Candidate | null = null;
+/** 부엌을 다시 지은 횟수 — 굽기 장면 키(stage.stateKey)에 넣는다 */
+let kitchenVer = 0;
 let selectedOp: string | null = null;
 let buildToken = 0;
 let lastKitchen: KitchenObj | null = null;
@@ -305,6 +308,7 @@ async function rebuildKitchen() {
   // 식탁 · 의자 — 부엌 묶음에 같이(벽 숨김과 무관하게 늘 보임)
   k.group.add(await buildDining(d));
   if (token !== buildToken) return;
+  kitchenVer++;
   stage.setKitchen(k.group);
   lastKitchen = k;
   setDoors(k.doors, doorsT);
@@ -627,7 +631,7 @@ function ringRotate(deg: number, done: boolean) {
   d.islandCfg.pos = { x: b.x, z: b.z, rot };
   changed({ keep: true });
 }
-stage.onRotateIsland = (deg, done) => (diningSel ? diningRotate(deg, done) : hobSel ? hobRotate(deg, done) : ringRotate(deg, done));
+stage.onRotateIsland = (deg, done) => (lampSel != null ? lampRotate(deg, done) : diningSel ? diningRotate(deg, done) : hobSel ? hobRotate(deg, done) : ringRotate(deg, done));
 
 /* 쿡탑(기기) — 상판 위 어디로든(벽 줄 · 아일랜드) 끌어 옮기고, 바닥 고리로 90° 돌린다. 장은 자동 배치가 그 자리에 조리장을 놓는다 */
 let hobSel = false;
@@ -965,8 +969,8 @@ stage.onDragIsland = moveIsland;
 
 /* ───────── 3 공간 요소 ───────── */
 // 출입문은 없음 — 거실 쪽이 트여 있다. 문은 서브주방 · 다용도실에 딸려 생긴다
-const KINDS: OpeningKind[] = ['window', 'pantry', 'utility', 'subkitchen'];
-const DEFAULT_WALL: Record<OpeningKind, WallId> = { door: 2, window: 0, pantry: 1, utility: 2, subkitchen: 2 };
+const KINDS: OpeningKind[] = ['window', 'pantry', 'utility', 'subkitchen', 'bump', 'open'];
+const DEFAULT_WALL: Record<OpeningKind, WallId> = { door: 2, window: 0, pantry: 1, utility: 2, subkitchen: 2, bump: 0, open: 1 };
 function renderOpenings() {
   $('#kinds').innerHTML = KINDS.map((k) => {
     const has = d.openings.some((o) => o.kind === k);
@@ -1001,6 +1005,7 @@ function openingDims(o: Opening) {
 }
 /** 공간 요소 메뉴 — 화면에서 누르면 그 자리 위에 뜬다(붙박이장 플래너 문 · 창 메뉴처럼). 벽 · 위치 · 폭 · 높이(창대) · 깊이 · 빼기 */
 function pickOpening(id: string | null) {
+  if (id && lampSel != null) { lampSel = null; stage.setIslandRing(null); }
   selectedOp = id; plan.selected = id;
   const box = $('#item-info');
   const o = id ? d.openings.find((x) => x.id === id) : undefined;
@@ -1018,7 +1023,7 @@ function pickOpening(id: string | null) {
     <div class="ii-model">${anyWallName(d, o.wall)} · 벽 길이 ${L.toLocaleString('ko-KR')}${run.parts.length > 1 ? ` (${run.parts.map((w) => anyWallName(d, w)).join(' + ')} · 사이 두께 150 포함)` : run.band ? ` (트인 쪽 끝 거실 어깨 벽 두께 ${run.band} 포함)` : ''} · 화면에서 끌어 옮기고 평면도 양 끝 ● 로 폭 조절</div>
     <div class="ii-row"><label>벽<select data-f="wall">${walls.map((w) => `<option value="${w}"${w === o.wall ? ' selected' : ''}>${anyWallName(d, w)}</option>`).join('')}</select></label>${num('w', '폭', o.w)}</div>
     <div class="ii-row">${num('dl', '왼쪽 벽까지', run.off + o.t)}${num('dr', '오른쪽 벽까지', L - run.off - o.t - o.w)}</div>
-    <div class="ii-row">${o.kind === 'window' ? num('h', '높이', o.h) : o.depth ? num('depth', '깊이', o.depth, 50) : num('h', '높이', o.h)}</div>
+    <div class="ii-row">${o.kind === 'bump' ? num('into', '튀어나온 깊이', o.into ?? 400, 50) : o.kind === 'window' ? num('h', '높이', o.h) : o.depth ? num('depth', '깊이', o.depth, 50) : num('h', '높이', o.h)}</div>
     ${o.kind === 'window' ? `<div class="ii-row">${num('sill', '창대 높이 (바닥에서)', o.sill)}<label>&nbsp;<span class="ii-hint">${o.sill >= 930 ? '상판 위 창' : '상판보다 낮음 — 장 뒤가 막힘'}</span></label></div>` : ''}
     ${o.kind === 'utility' || o.kind === 'subkitchen' ? `<div class="ii-label">입구 문</div><div class="ii-seg">${([['swing', '여닫이'], ['sliding', '미닫이'], ['folding', '폴딩']] as const).map(([k, n]) => `<button data-door="${k}" class="${(o.door ?? 'swing') === k ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
     <div class="ii-label">추가 영역 <small>${o.kind === 'window' ? '창' : '입구'} 옆으로 장을 두지 않을 폭 — 문 자리와 같이 장 배치에서 뺀다</small></div>
@@ -1262,6 +1267,8 @@ function diningHtml(): string {
 }
 /** 식탁 — 화면에서 누르면 선택 상자 + 화면 메뉴(같은 고르기) */
 let diningSel = false;
+/** 고른 천장 조명 번호(0 = 메인, 1~9 = 다운라이트) — 아래 「천장 조명」 */
+let lampSel: number | null = null;
 function pickDining() {
   pick(null);
   if (!d.dining?.on) return;
@@ -1316,6 +1323,69 @@ function diningRotate(deg: number, done: boolean) {
   dinRot0 = null;
   c.rot = ((((c.rot ?? 0) + deg) % 360) + 360) % 360;
   saveDesign(d); renderDining(); markDining(); plan.render(d, current);
+}
+/* ───────── 천장 조명 — 켜면(조명 패널 「천장 조명」) 천장에 등기구가 보인다. 누르면 고르고(상자 + 천장 회전 고리 + 메뉴), 끌면 천장을 따라 옮기고,
+ *  고리를 돌려 회전한다(사용자 2026-11-12 「조명 추가하면 위치가 보이도록해서 어느 위치에 배치되는지 확인하고 이동 회전 되도록해」 · 「선택 이동 회전」).
+ *  메인 조명(긴 등)은 등기구가 돌고, 다운라이트(둥근 매입등)는 비추는 방향이 돈다 — 기울기를 주면 그쪽으로 기울어 비춘다 ───────── */
+const lampName = (i: number) => (i === 0 ? '메인 조명' : `다운라이트 ${i}`);
+function unpickLamp() { if (lampSel == null) return; lampSel = null; stage.setIslandRing(null); stage.highlight(null); }
+/** 고른 표시 — 상자 + 천장 회전 고리(15° 딸깍). ring=false 면 상자만(끌거나 돌리는 중) */
+function markLamp(ring = true) {
+  if (lampSel == null) return;
+  const b = stage.lampBox(lampSel), q = lampSpot(d, lampSel);
+  if (!b) { unpickLamp(); return; }
+  stage.highlight(b);
+  if (ring) stage.setIslandRing({ c: [q.x, q.z], R: lampSel === 0 ? 760 : 260, knob: q.rot * Math.PI / 180, y: d.room.h - 25, step: 15, deg: q.rot });
+}
+/** 자리 · 회전 · 기울기 저장 — 방 안으로 당긴 값으로 3D 에 반영하고 라이트맵을 다시 굽는다 */
+function saveLamp(i: number, patch: Partial<LampPos>) {
+  const q = { ...lampSpot(d, i), ...patch };
+  d.lamps = { ...(d.lamps ?? {}), [i]: { x: Math.round(q.x), z: Math.round(q.z), rot: q.rot, tilt: q.tilt } };
+  stage.setLamp(i, lampSpot(d, i)); stage.lampDone(); saveDesign(d);
+}
+function pickLamp(i: number) {
+  pick(null);
+  if (selectedOp) pickOpening(null);
+  if (!stage.lampBox(i)) return;
+  lampSel = i; markLamp();
+  const q = lampSpot(d, i), box = $('#item-info');
+  const inp = (k: keyof LampPos, label: string, step = 10) => `<label>${label}<input data-lp="${k}" type="number" step="${step}" value="${Math.round(q[k])}"></label>`;
+  box.innerHTML = `<div class="ii-head"><b>조명 · ${lampName(i)}</b><button title="닫기">×</button></div>
+    <div class="ii-model">${i === 0 ? '천장 긴 등 1,200 × 200' : '천장 매입등 ø120'} · 끌어서 옮기기 · 천장 파란 고리를 돌려 회전(15° 단위)</div>
+    <div class="ii-row">${inp('x', '가로 자리 (왼쪽에서 mm)')}${inp('z', '세로 자리 (안쪽에서 mm)')}</div>
+    <div class="ii-row">${inp('rot', i === 0 ? '회전 (도)' : '비추는 방향 (도)', 15)}${i === 0 ? '<label>&nbsp;</label>' : inp('tilt', '기울기 (도, 0~45)', 5)}</div>
+    <div class="ii-acts"><button data-lreset class="plain">기본 자리로</button></div>
+    <div class="ii-note">${i === 0 ? '방 가운데가 기본 자리' : '둥근 매입등이라 돌려도 모양은 같고, 기울기를 주면 고리 손잡이 쪽으로 기울어 비춥니다'} · 방 안(벽에서 100)에서만 옮겨집니다</div>`;
+  box.hidden = false;
+  box.querySelector('.ii-head button')!.addEventListener('click', () => { box.hidden = true; unpickLamp(); });
+  box.querySelector('[data-lreset]')!.addEventListener('click', () => {
+    const all = { ...(d.lamps ?? {}) }; delete all[i]; d.lamps = all;
+    stage.setLamp(i, lampSpot(d, i)); stage.lampDone(); saveDesign(d); pickLamp(i);
+  });
+  box.querySelectorAll<HTMLInputElement>('[data-lp]').forEach((el) => el.addEventListener('change', () => {
+    const n = Number(el.value);
+    if (!Number.isFinite(n) || el.value === '') { pickLamp(i); return; }
+    saveLamp(i, { [el.dataset.lp as keyof LampPos]: n }); pickLamp(i);
+  }));
+}
+stage.onPickLamp = pickLamp;
+/** 끌어 옮기기 — 끄는 동안은 3D 만 옮기고, 놓으면 저장 */
+stage.onDragLamp = (i, x, z, done) => {
+  if (lampSel !== i) pickLamp(i);
+  x = Math.max(100, Math.min(d.room.w - 100, x)); z = Math.max(100, Math.min(d.room.d - 100, z));
+  if (!done) { stage.setLamp(i, { ...lampSpot(d, i), x, z }); stage.setIslandRing(null); const b = stage.lampBox(i); if (b) stage.highlight(b); return; }
+  saveLamp(i, { x, z }); pickLamp(i);
+};
+/** 회전 고리 — deg = 끌기 시작 대비 three 회전(15 단위) */
+let lampRot0: number | null = null;
+function lampRotate(deg: number, done: boolean) {
+  const i = lampSel;
+  if (i == null) return;
+  if (lampRot0 == null) lampRot0 = lampSpot(d, i).rot;
+  const rot = (((lampRot0 + deg) % 360) + 360) % 360;
+  if (!done) { stage.setLamp(i, { ...lampSpot(d, i), rot }); stage.setRingLabel(rot); markLamp(false); return; }
+  lampRot0 = null;
+  saveLamp(i, { rot }); pickLamp(i);
 }
 $<HTMLInputElement>('#fridge-on').addEventListener('change', (e) => {
   d.noFridge = !(e.target as HTMLInputElement).checked; pick(null); changed({ plan: true });
@@ -1644,6 +1714,7 @@ function pick(it: Item | null) {
   plan.render(d, current);
   unpickIsland(); unpickHob(); if (arrowWall != null) showWallArrow(null);
   if (diningSel) { diningSel = false; stage.setIslandRing(null); }
+  if (lampSel != null) { lampSel = null; stage.setIslandRing(null); }
   const box = $('#item-info');
   delete box.dataset.op;
   box.classList.remove('previewing');
@@ -1773,9 +1844,10 @@ function pick(it: Item | null) {
   const apply = (w: number) => {
     // 직접 입력은 원본 최소 ~ 최대 범위 안으로
     if (rng) w = Math.max(rng[0], Math.min(rng[1], Math.round(w / 10) * 10));
-    const err = resizeItem(it, w);
-    if (err) { const n = box.querySelector('.ii-note')!; n.textContent = err; n.classList.add('err'); return; }
-    void rebuildKitchen(); pick(it);
+    const err = resizeItem(it, w, true);
+    if (err) { movedTo = null; const n = box.querySelector('.ii-note')!; n.textContent = err; n.classList.add('err'); return; }
+    adoptIslandCfg();   // 아일랜드 길이가 바뀌었으면 설계에(그 장은 새 장 — movedTo)
+    void rebuildKitchen(); pick(takeMoved(it));
   };
   // 폭 입력 — 누르면 원본 규격 폭 목록이 뜨고(고르면 적용), 직접 치면 친 값 그대로(범위 안으로)
   const winp = box.querySelector<HTMLInputElement>('.ii-w input'), wl = box.querySelector<HTMLElement>('.ii-wlist');
@@ -1907,7 +1979,7 @@ function swapCards(it: Item): Card[] {
     if (k === it.key) return { ...c, ok: true, on: true, item: it };
     const why = swapWhy(it, k);
     if (why) return { ...c, ok: false, why, item: thumbOf(k, lvOfKey(k, it.level)) };
-    const t = onCopy(it, (ci) => swapItem(ci, k) ?? ci);
+    const t = onCopy(it, (ci) => swapItem(ci, k) ?? takeMoved(ci));
     return typeof t.r === 'string' ? { ...c, ok: false, why: t.r, item: thumbOf(k, lvOfKey(k, it.level)) } : { ...c, ok: true, item: t.r };
   });
 }
@@ -1965,7 +2037,7 @@ async function startPreview(orig: Item, key: string, side?: 'L' | 'R') {
   const base = preview?.base ?? current;
   if (!base) return;
   if (!preview && commitTimer) { clearTimeout(commitTimer); commit(); }     // 미리보기 전 변경부터 쌓아 둔다
-  const t = onCopy(orig, (ci) => (side ? addBeside(ci, side, /fill/.test(key), key) : swapItem(ci, key) ?? ci));
+  const t = onCopy(orig, (ci) => (side ? addBeside(ci, side, /fill/.test(key), key) : swapItem(ci, key) ?? takeMoved(ci)));
   if (typeof t.r === 'string') { say(t.r); setTimeout(() => say(null), 2400); return; }
   const cam: [THREE.Vector3, THREE.Vector3] = preview?.cam ?? [stage.camera.position.clone(), stage.controls.target.clone()];
   preview = { base, c: t.c, orig, item: t.r, back: t.back, key, side, cam };
@@ -1996,6 +2068,7 @@ function endPreview(apply: boolean, rebuild = true) {
     const i = cands.indexOf(p.base);
     if (i >= 0) cands[i] = p.c;
     current = p.c;
+    adoptIslandCfg();   // 바꿔 끼우며 아일랜드 길이가 바뀌었으면 설계에
     // 그 장 문은 지금 문 상태로 — 폴딩 문은 원본 변수라 다시 계산
     if (FOLD_KEYS.has(p.item.key)) void rebuildKitchen();
     else { if (lastKitchen) setDoors(lastKitchen.doors, doorsT); stage.invalidate(true); scheduleCommit(); }
@@ -2203,7 +2276,7 @@ const rowZone = (lv: Item['level']) => (x: Item) => (lv === 'tall' ? x.level ===
  *  예전엔 코너에 딱 붙은 장만 봐서 코너장 앞을 빈 공간으로 알고 장을 코너장 쪽으로 키웠다(사용자 2026-11-09 「코너장 쪽으로 커지면 안 돼」) */
 function rowStops(it: Item): { a: number; b: number; closed: boolean; corner?: boolean }[] {
   const w = it.wall!, L = wallLength(d.room, w), lv = it.level, zone = rowZone(lv);
-  const blk = wallBlocks(d.openings, w);
+  const blk = wallBlocks(d.openings, w, d.room);
   const stops: { a: number; b: number; closed: boolean; corner?: boolean }[] = (lv === 'base' ? blk.base : lv === 'wall' ? blk.upper : [...blk.base, ...blk.upper]).map(([a, b]) => ({ a, b, closed: false }));
   // 줄이 갈 수 있는 끝 — 트인 쪽은 거실 어깨 벽 두께(150)까지(cabSpan, 자동 배치와 같이)
   const [sp0, sp1] = cabSpan(d, w);
@@ -2623,12 +2696,72 @@ function swapItem(it: Item, key: string): string | null {
   // 장 → 휠라는 휠라 최대 폭(150)으로 — 남는 폭은 옆 장이 받는다
   const ws = /fill/.test(key) ? [Math.max(FILL_MIN, Math.min(FILL_MAX, it.w))] : widthsOf(nm);
   const target = ws.reduce((a, b) => (Math.abs(b - it.w) < Math.abs(a - it.w) ? b : a), ws[0]);
-  const err = target ? resizeItem(it, target) : '규격 폭이 없습니다';
+  const err = target ? resizeItem(it, target, true) : '규격 폭이 없습니다';
   if (err) { it.key = old.key; it.tag = old.tag; it.ov = old.ov; if (old.robot) it.robot = old.robot; return err; }
   return null;
 }
+/** 아일랜드 장 폭 — 옆 장이 못 받는 만큼 아일랜드 길이를 바꾼다. 붙인 끝(따로 놓였으면 고른 장에서 먼 끝)은 그대로, 반대 끝 EP 가 따라 움직인다.
+ *  지금 배치안(current — 미리보기 복사본일 수 있음)의 아일랜드 부분만 새 길이로 다시 계산해 그 자리에서 바꿔 끼운다(벽 줄 장 · 직접 고친 것은 그대로).
+ *  새 설정(길이 · 자리)은 배치안에 달아 두고 적용할 때 설계에 옮긴다(adoptIslandCfg). 바꾼 장은 movedTo 로. 안 되면 원래대로 두고 이유를 돌려준다 */
+type IslandPending = Candidate & { _islandCfg?: Design['islandCfg'] };
+let movedTo: Item | null = null;
+const takeMoved = (it: Item) => { const m = movedTo ?? it; movedTo = null; return m; };
+function adoptIslandCfg() {
+  const c = current as IslandPending | null;
+  if (!c?._islandCfg) return;
+  d.islandCfg = c._islandCfg; delete c._islandCfg;
+  saveDesign(d); renderIsland();
+}
+function resizeIslandLen(it: Item, w: number): string | null {
+  const c = current as IslandPending | null, I = c?.island;
+  if (!c || !I) return '아일랜드가 없습니다';
+  const delta = w - it.w;
+  // 코너장이 아일랜드 쪽(줄 끝에 붙음)이면 배치 길이 = 설정 길이 + 600 이고, 하한은 코너장 + EP + 장 하나
+  const extra = I.cornerIn ? BASE_D : 0;
+  const lo = I.cornerIn ? 1000 + 100 + 20 + 300 - BASE_D : ISLAND_LIMITS.len[0], hi = ISLAND_LIMITS.len[1];
+  const nl = Math.round(I.len - extra + delta);
+  if (nl < lo) return `아일랜드를 ${I.len + delta}mm 로 줄여야 하는데 최소 ${lo + extra}mm 입니다 — 다른 폭을 고르세요`;
+  if (nl > hi) return `아일랜드를 ${I.len + delta}mm 로 늘려야 하는데 최대 ${hi + extra}mm 입니다 — 다른 폭을 고르세요`;
+  const P = (f: Frame, t: number) => [f.o[0] + f.dir[0] * t + f.n[0] * BASE_D / 2, f.o[1] + f.dir[1] * t + f.n[1] * BASE_D / 2];
+  const front = it.frame === I.frame;
+  const c0 = P(it.frame, it.t + it.w / 2);
+  const tc = (c0[0] - I.frame.o[0]) * I.frame.dir[0] + (c0[1] - I.frame.o[1]) * I.frame.dir[1];
+  // 그대로 둘 끝 — 붙인 끝, 따로 놓였으면 고른 장에서 먼 끝. 그 끝이 t = len 이면 가운데를 t 0 쪽으로 delta/2
+  const keepEnd = I.attachedEnd ?? (tc < I.len / 2 ? 1 : 0), sgn = keepEnd === 1 ? -1 : 1;
+  const cfg0 = c._islandCfg ?? d.islandCfg;
+  const pos = cfg0.pos ?? { x: Math.round(I.cx), z: Math.round(I.cz), rot: I.rot };
+  const cfg = { ...cfg0, len: nl, pos: { ...pos, x: Math.round(pos.x + sgn * I.frame.dir[0] * delta / 2), z: Math.round(pos.z + sgn * I.frame.dir[1] * delta / 2) } };
+  const cs = autoPlan({ ...d, islandCfg: cfg }, cat, grade().series);
+  const c2 = cs.find((x) => x.walls.join() === c.walls.join()) ?? cs[0];
+  const J = c2?.island;
+  if (!J || (J.attached != null) !== (I.attached != null)) return '아일랜드 길이를 바꾸면 놓을 자리가 없습니다 — 다른 폭을 고르세요';
+  // 아일랜드 부분만 바꿔 끼운다 — 벽 줄은 붙인 끝이 그대로라 영향이 없다
+  const bak = { items: c.items, counters: c.counters, island: c.island };
+  c.items = [...c.items.filter((x) => x.wall != null), ...c2.items.filter((x) => x.wall == null)];
+  c.counters = [...c.counters.filter((k) => !k.island), ...c2.counters.filter((k) => k.island)];
+  c.island = J;
+  const undo = (why: string) => { c.items = bak.items; c.counters = bak.counters; c.island = bak.island; return why; };
+  // 같은 자리(그대로 둔 끝에서 같은 거리 — 고른 장의 그 끝 쪽 모서리)의 같은 줄 장
+  const sideEdge = (x: Item, F: Frame, len: number) => {
+    const ts = [P(x.frame, x.t), P(x.frame, x.t + x.w)].map((q) => (q[0] - F.o[0]) * F.dir[0] + (q[1] - F.o[1]) * F.dir[1]);
+    return keepEnd === 1 ? len - Math.max(...ts) : Math.min(...ts);
+  };
+  const want = sideEdge(it, I.frame, I.len);
+  const pool = c.items.filter((x) => x.wall == null && (x.frame === J.frame) === front && x.tag !== 'ep' && x.tag !== 'fix' && !x.key.startsWith('corner'));
+  const near = pool.slice().sort((a, b) => Math.abs(sideEdge(a, J.frame, J.len) - want) - Math.abs(sideEdge(b, J.frame, J.len) - want))[0];
+  if (!near) return undo('아일랜드 장을 찾지 못했습니다');
+  if (near.w !== w) { const e = resizeItem(near, w, false); if (e) return undo(e); }
+  // 다시 계산하면 폭에 따라 장 종류가 바뀔 수 있다(550 → 여닫이) — 고른 장 종류를 그 폭으로 지킨다(원본 범위 안일 때)
+  if (near.key !== it.key && near.tag === 'island' && (it.tag === 'island' || it.tag == null)) {
+    const r = widthRange({ ...near, key: it.key });
+    if (r && w >= r[0] && w <= r[1]) { near.key = it.key; delete near.ov; setWidth(near, w); }
+  }
+  c._islandCfg = cfg;
+  movedTo = near;
+  return null;
+}
 /** 폭 바꾸기 — 같은 줄에 붙어 있는 장 중 가까운 것(휠라 먼저)이 차이를 흡수, 줄 위치를 다시 잇는다 */
-function resizeItem(it: Item, w: number): string | null {
+function resizeItem(it: Item, w: number, islandLen = false): string | null {
   if (!current) return '배치안이 없습니다';
   const delta = w - it.w;
   if (!delta) return null;
@@ -2696,6 +2829,9 @@ function resizeItem(it: Item, w: number): string | null {
       .sort((a, b) => (Number(!epAt[a]) - Number(!epAt[b])) || moves[a].length - moves[b].length);
     if (sides.length) { pull[sides[0]] += rem; rem = 0; }
   }
+  // 아일랜드 장 — 옆 장이 다 못 받으면 아일랜드 길이를 그만큼 바꾼다(사용자 2026-11-16 「장 사이즈를 줄이는건데 왜 옆 장이 늘어날 수 있는 폭이 없습니다」
+  //   · 「늘려도 옆에 공간이 있으면 늘어나야지」 · 「내가 가운데 끼어있는 장이어도」 — EP 와 코너장 사이에 낀 아일랜드 장은 폭을 못 바꿨다). 바꾼 장은 movedTo
+  if (rem && islandLen && w > 0 && it.wall == null && current.island) return resizeIslandLen(it, w);
   if (rem) return `옆 장이 ${delta > 0 ? '줄어들' : '늘어날'} 수 있는 폭이 없습니다 — 다른 폭을 고르세요`;
   const start0 = group[0].t, end0 = group[group.length - 1].t + group[group.length - 1].w;
   setWidth(it, w);
@@ -3045,7 +3181,11 @@ $('#t-sun').addEventListener('click', () => togglePop(sunPanel));
 const ceilSel = $<HTMLSelectElement>('#ceil-sel');
 CEILING_LIGHTS.forEach(([v, t]) => ceilSel.append(new Option(t, v)));
 const syncLampRows = () => { ceilSel.value = stage.roomCfg.ceiling; document.querySelectorAll<HTMLElement>('#sun-panel .lamp-row').forEach((x) => (x.hidden = stage.roomCfg.ceiling === 'none')); };
-ceilSel.addEventListener('change', () => { stage.setRoomLight({ ceiling: ceilSel.value as CeilingLight }); syncLampRows(); syncSliders(); });
+ceilSel.addEventListener('change', () => {
+  stage.setRoomLight({ ceiling: ceilSel.value as CeilingLight }); syncLampRows(); syncSliders();
+  // 고른 조명을 껐으면 선택도 푼다
+  if (lampSel != null && !stage.lampBox(lampSel)) { unpickLamp(); $('#item-info').hidden = true; }
+});
 // 빛 색 — 자주 쓰는 색 칩 + 직접 고르기. 색온도와 곱해진다(흰색 = 색온도 그대로, 붙박이장 플래너와 같음)
 const LAMP_COLORS: [string, string][] = [['#ffffff', '흰색(색온도대로)'], ['#ffe2b8', '웜 앰버'], ['#ffd0d6', '로즈'], ['#d7e8ff', '쿨 블루'], ['#d9f2df', '민트'], ['#e6d9ff', '라벤더']];
 const lampColIn = $<HTMLInputElement>('#lamp-col'), lampChips = $('#lamp-colors');
@@ -3207,7 +3347,7 @@ const saveView = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(vie
 const setLook = (look: string) => {
   lookPop.querySelectorAll<HTMLElement>('[data-look]').forEach((x) => x.classList.toggle('on', x.dataset.look === look));
   setMenuOn($('#t-look'), look !== 'mat');
-  stage.setLines(look === 'line');
+  stage.setLook(look as ViewLook);
 };
 lookPop.querySelectorAll<HTMLElement>('[data-look]').forEach((b) => b.addEventListener('click', () => {
   setLook(b.dataset.look!); viewCfg.look = b.dataset.look; saveView();
@@ -3237,7 +3377,8 @@ const syncRenderMenu = () => {
 stage.onModeChange = syncRenderMenu;
 syncRenderMenu();
 // 굽기 · 서펠 결과를 다시 쓸 열쇠 — 설계 · 배치안 · 문 열림
-stage.stateKey = () => JSON.stringify([d, current?.id, current?.items.length, doorsTo]);
+// 부엌을 다시 지을 때마다 판 번호를 올린다 — 장 폭 · 자리만 바꾼 편집(개수 · 설계 같음)도 다른 장면으로 보게(예전엔 굽기가 옛 결과를 다시 보였다)
+stage.stateKey = () => JSON.stringify([d, current?.id, kitchenVer, doorsTo]);
 // 성능 — PC 사양에 맞춘 화질 단계(사용자 지시 2026-11-06). 자동은 그래픽 카드를 보고 고르고, 3D 를 돌릴 때 버벅이면 한 단계씩 낮춘다.
 // 올리는 건 사용자가 직접(자동으로 오르내리면 화면이 출렁인다). 고른 단계는 이 브라우저에 저장
 const PERF_KEY = 'kitchen-planner.perf';
@@ -3247,41 +3388,28 @@ const savePerf = () => { try { localStorage.setItem(PERF_KEY, JSON.stringify(per
 const perfPick = (): PerfPick => perfCfg.pick ?? 'auto';
 const renderPerf = () => {
   perfPop.querySelectorAll<HTMLElement>('[data-perf]').forEach((x) => x.classList.toggle('on', x.dataset.perf === perfPick()));
-  $('#perf-auto-sub').textContent = `그래픽 카드로 고르고, 돌릴 때 60프레임이 안 나오면 해상도를 잠깐 낮춤(멈추면 원래대로) · 그래도 버벅이면 한 단계 낮춤${perfPick() === 'auto' ? ` · 지금 「${QUALITY_TIERS[stage.quality].label}」` : ''}`;
+  $('#perf-auto-sub').textContent = `기본 설정(고품질)으로 시작하고, 돌릴 때 60프레임이 안 나오면 해상도를 잠깐 낮춤(멈추면 원래대로) · 그래도 버벅이면 한 단계 낮춤${perfPick() === 'auto' ? ` · 지금 「${QUALITY_TIERS[stage.quality].label}」` : ''}`;
   $('#perf-note').textContent = `${perfCfg.gpu ? `그래픽 ${perfCfg.gpu} · ` : ''}단계를 고르면 후처리 값도 그 단계 값으로 바뀝니다`;
 };
 // 단계 적용 — post: 후처리 값까지(단계를 고를 때). 시작할 때는 후처리를 건드리지 않는다(사용자가 고친 후처리 값이 이미 저장돼 있다)
 const applyPerf = (q: Quality, post: boolean) => { stage.setQuality(q, post); renderPerf(); if (post && !postPanel.hidden) renderPost(); };
-/** 그래픽 카드로 단계 추정 — NVIDIA · AMD · 애플 · 인텔 Arc · 최신 내장(Xe-LPG)은 고품질, 그 밖 인텔 내장 · 퀄컴은 보통, 휴대폰 칩 · 소프트웨어 · WebGL 은 저사양.
- *  코어 4개 이하 · 메모리 4GB 이하면 한 단계 더 낮춘다(라이트맵 굽기 · 자동 배치가 CPU 몫) */
+/** 처음 단계 — 기본 설정(고품질)으로 시작한다(perf.ts firstQuality). 3D 가속이 없거나 휴대폰 칩일 때만 저사양 */
 async function detectQuality(): Promise<Quality> {
-  let q: Quality = 'mid';
-  if (stage.raster.kind !== 'webgpu') { perfCfg.gpu = 'WebGL'; q = 'low'; }
-  else {
-    // 렌더러가 실제로 쓰는 카드 — 따로 고성능 카드를 물으면 노트북에서 렌더러는 내장, 판정은 외장으로 어긋날 수 있다
-    const own = (stage.renderer as unknown as { backend?: { adapter?: GPUAdapter } }).backend?.adapter;
-    const a = own ?? await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
-    const i = a?.info as (GPUAdapterInfo & { isFallbackAdapter?: boolean }) | undefined;
-    const s = [i?.vendor, i?.architecture, i?.description].filter(Boolean).join(' ').toLowerCase();
-    perfCfg.gpu = s || '알 수 없음';
-    // 2026-11-11 「노트북 사양에서 고퀄리티로 60프레임 목표」 — 움직일 때 해상도를 낮춰 60프레임을 맞추므로(scene resSample) 효과는 되도록 고품질로 둔다.
-    //   그래도 느리면(최저 해상도에서도) 아래 자동 낮춤이 단계를 내린다. 소프트웨어 렌더러 · 휴대폰 칩만 처음부터 저사양, 오래된 인텔 내장 · 퀄컴은 보통
-    if (!a || i?.isFallbackAdapter || /swiftshader|llvmpipe|microsoft basic/.test(s)) q = 'low';
-    else if (/nvidia/.test(s)) q = 'high';
-    else if (/intel/.test(s)) q = /hpg|\barc\b|xe2?-lpg|xe3/.test(s) ? 'high' : 'mid';
-    else if (/mali|powervr|img-tec/.test(s)) q = 'low';
-    else if (/qualcomm|\barm\b|adreno/.test(s)) q = 'mid';
-    else q = 'high';   // AMD(내장 · 외장) · 애플
-  }
-  const cores = navigator.hardwareConcurrency || 8, mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
-  if ((cores <= 4 || mem <= 4) && q !== 'low') q = q === 'high' ? 'mid' : 'low';
-  return q;
+  if (stage.raster.kind !== 'webgpu') { perfCfg.gpu = 'WebGL'; return firstQuality('', false); }
+  // 렌더러가 실제로 쓰는 카드 — 따로 고성능 카드를 물으면 노트북에서 렌더러는 내장, 판정은 외장으로 어긋날 수 있다
+  const own = (stage.renderer as unknown as { backend?: { adapter?: GPUAdapter } }).backend?.adapter;
+  const a = own ?? await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
+  const i = a?.info as (GPUAdapterInfo & { isFallbackAdapter?: boolean }) | undefined;
+  const s = [i?.vendor, i?.architecture, i?.description].filter(Boolean).join(' ').toLowerCase();
+  perfCfg.gpu = s || '알 수 없음';
+  return firstQuality(s, !!a && !i?.isFallbackAdapter);
 }
 {
   const p = perfPick();
   // 판정 기준이 바뀌면(v) 자동 단계는 한 번 다시 고른다 — 예전 기준으로 저사양 · 보통이 된 노트북이 그대로 남지 않게.
   //   그때는 저장된 후처리 값도 새 단계 값으로(예전 단계가 꺼 둔 효과가 남지 않게)
-  const PERF_V = 2, old = p === 'auto' && perfCfg.v !== PERF_V ? perfCfg.auto : undefined;
+  // v3(2026-11-12) — 처음 단계는 기본 설정(고품질)으로: 「보통」으로 시작했던 노트북을 한 번 다시 고른다
+  const PERF_V = 3, old = p === 'auto' && perfCfg.v !== PERF_V ? perfCfg.auto : undefined;
   if (p === 'auto' && perfCfg.v !== PERF_V) { delete perfCfg.auto; perfCfg.v = PERF_V; savePerf(); }
   if (p !== 'auto') applyPerf(p, false);
   else if (perfCfg.auto) applyPerf(perfCfg.auto, false);
@@ -3581,7 +3709,7 @@ function clearSelection() {
   if (selectedOp) pickOpening(null);
   if (islandSel) unpickIsland();
   if (hobSel) unpickHob();
-  diningSel = false; stage.setIslandRing(null);
+  diningSel = false; lampSel = null; stage.setIslandRing(null);
   $('#item-info').hidden = true; stage.highlight(null); showWallArrow(null); plan.pickedWall = null;
 }
 /** 패널 전부를 설계에 맞춰 다시 */
@@ -3718,6 +3846,6 @@ renderHistory();
 void rebuildKitchen();
 aim();
 // 시험용
-(window as unknown as Record<string, unknown>).__kp = { d, stage, get cands() { return cands; }, get current() { return current; }, get kitchen() { return lastKitchen; }, replan, resizeItem, nudgeItem, dragItem, rebuildKitchen, pick, pickOpening, moveOpening, plan, swapItem, runRobot, addBeside, removeItem, get robotRun() { return robotRun; }, robotPath, wallLength: (w: WallId) => wallLength(d.room, w), cabSpan: (w: WallId) => cabSpan(d, w),
+(window as unknown as Record<string, unknown>).__kp = { d, stage, get cands() { return cands; }, get current() { return current; }, get kitchen() { return lastKitchen; }, replan, resizeItem, nudgeItem, dragItem, rebuildKitchen, pick, pickOpening, moveOpening, plan, swapItem, runRobot, addBeside, removeItem, get robotRun() { return robotRun; }, pickLamp, get lampSel() { return lampSel; }, robotPath, wallLength: (w: WallId) => wallLength(d.room, w), cabSpan: (w: WallId) => cabSpan(d, w),
   moveItemTo, widthOptions, hist, undo, redo, commit, fileText: () => toFile({ design: d, plan: current }, { app: `kitchen-planner ${pkg.version}` }), openText: (t: string) => applySnapshot(fromFile(t), true),
   bom: () => { const rows = current ? buildBom(d, current, cat, grade()) : []; return { rows, gaps: bomGaps(rows) }; } };

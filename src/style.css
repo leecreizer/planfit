@@ -73,6 +73,8 @@ input { font: inherit; }
 .p-symtxt { font-size: 95px; fill: #fff; text-anchor: middle; dominant-baseline: central; font-weight: 700; pointer-events: none; }
 .p-gap { stroke: #fbfaf7; stroke-width: 160; }
 .p-opline { stroke: var(--c); stroke-width: 110; stroke-linecap: butt; opacity: .85; }
+.p-bump { fill: #b9b6b0; stroke: #8f8c86; stroke-width: 20; }
+.p-op.sel .p-bump { stroke: #2f6bff; stroke-width: 40; }
 .p-window { stroke-width: 70; }
 .p-swing { fill: none; stroke: var(--c); stroke-width: 14; stroke-dasharray: 40 30; }
 .p-hit { stroke: transparent; stroke-width: 420; cursor: grab; }

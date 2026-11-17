@@ -4,6 +4,8 @@
 //   0 뒷벽  (0,0)→(W,0)    1 오른쪽 벽 (W,0)→(W,D)    2 앞벽 (W,D)→(0,D)    3 왼쪽 벽 (0,D)→(0,0)
 // 벽 위 위치 t = 그 벽 시작점에서 진행 방향으로 잰 거리.
 
+import type { HouseInfo } from './house';
+
 export type WallId = 0 | 1 | 2 | 3;
 export const WALL_NAMES = ['뒷벽', '오른쪽 벽', '앞벽', '왼쪽 벽'] as const;
 /** 보는 쪽 기준 벽 — 정면 = 트인 쪽(거실)에 서서 마주 보는 벽. 트인 쪽이 없으면 앞벽 쪽에서 봄(3D 정면 · 평면도 아래와 같음) */
@@ -23,7 +25,9 @@ export type LayoutKind = 'I' | 'L' | 'Lr' | 'U' | 'II' | 'walls';
 export type StyleKind = 'basic' | 'cafe' | 'storage';
 
 /** 공간 요소 — 출입문 · 창문 · 팬트리 · 다용도실 · 서브주방 (벽에 붙어 벽을 따라 끌고 폭을 바꾼다) */
-export type OpeningKind = 'door' | 'window' | 'pantry' | 'utility' | 'subkitchen';
+/** bump = 돌출(벽에서 방 안으로 튀어나온 벽 덩어리 — 이웃 방 모서리 · 파이프 자리 · 기둥), open = 트임(문짝 없는 통로).
+ *  사용자 2026-11-16 평면도 불러오기 — 아파트 도면엔 이웃 방 모서리가 부엌 안으로 튀어나오고, 현관 쪽으로 트인 곳이 있다 */
+export type OpeningKind = 'door' | 'window' | 'pantry' | 'utility' | 'subkitchen' | 'bump' | 'open';
 /** 거실 벽 — 10 맞은편 · 11 트인 벽 시작 쪽 옆 벽 · 12 끝 쪽 옆 벽(room3d slab 과 같은 번호). 공간 요소를 붙일 수 있다(사용자 2026-11-10 「거실 공간에 공간요소가 배치 될 수 있도록해」) */
 export type LivingWallId = 10 | 11 | 12;
 /** 공간 요소가 붙는 벽 — 부엌 0~3 · 거실 10 · 11 · 12 */
@@ -43,19 +47,34 @@ export interface Opening {
   sill: number;
   /** 벽 너머 공간 깊이 (팬트리 · 다용도실 · 서브주방) */
   depth?: number;
+  /** 돌출 — 방 안쪽으로 튀어나온 깊이(mm). 높이는 천장까지. depth(벽 너머)와 방향이 반대라 따로 둔다 */
+  into?: number;
   /** 입구 문 — 여닫이(기본) · 미닫이 · 폴딩. 다용도실 · 서브주방 */
   door?: 'swing' | 'sliding' | 'folding';
   /** 추가 영역 — 개구부 왼쪽(t 줄어드는 쪽) · 오른쪽으로 장을 두지 않을 폭(mm). 문 자리와 같이 장 배치에서 뺀다(사용자 지시 2026-11-06) */
   padL?: number; padR?: number;
 }
 
-export const OPENING_INFO: Record<OpeningKind, { label: string; w: number; h: number; sill: number; depth?: number; minW: number; maxW: number; color: string }> = {
+export const OPENING_INFO: Record<OpeningKind, { label: string; w: number; h: number; sill: number; depth?: number; into?: number; minW: number; maxW: number; color: string }> = {
   door: { label: '출입문', w: 900, h: 2100, sill: 0, minW: 700, maxW: 1800, color: '#8a6b4e' },
   window: { label: '창문', w: 1500, h: 1200, sill: 1000, minW: 400, maxW: 4000, color: '#4f8fd6' },
   pantry: { label: '팬트리', w: 1200, h: 2100, sill: 0, depth: 1500, minW: 800, maxW: 3000, color: '#b07a3a' },
   utility: { label: '다용도실', w: 900, h: 2100, sill: 0, depth: 1800, minW: 700, maxW: 2400, color: '#5a8f6a' },
   subkitchen: { label: '서브주방', w: 1400, h: 2100, sill: 0, depth: 1800, minW: 900, maxW: 3000, color: '#8b5fb0' },
+  bump: { label: '돌출', w: 600, h: 2400, sill: 0, into: 400, minW: 100, maxW: 6000, color: '#9a9a9a' },
+  open: { label: '트임', w: 1200, h: 2100, sill: 0, minW: 400, maxW: 6000, color: '#c8b28a' },
 };
+/** 돌출이 차지하는 바닥 사각형(엔진 좌표 mm) — 장 · 상판 · 설비가 피한다 */
+export function bumpRects(d: Design): { wall: WallId; x0: number; z0: number; x1: number; z1: number }[] {
+  const out: { wall: WallId; x0: number; z0: number; x1: number; z1: number }[] = [];
+  for (const o of d.openings) {
+    if (o.kind !== 'bump' || !isKitchenWall(o.wall)) continue;
+    const f = wallFrame(d.room, o.wall), u = o.into ?? 0;
+    const ps = [[o.t, 0], [o.t + o.w, 0], [o.t, u], [o.t + o.w, u]].map(([t, v]) => [f.o[0] + f.dir[0] * t + f.n[0] * v, f.o[1] + f.dir[1] * t + f.n[1] * v]);
+    out.push({ wall: o.wall, x0: Math.min(...ps.map((p) => p[0])), z0: Math.min(...ps.map((p) => p[1])), x1: Math.max(...ps.map((p) => p[0])), z1: Math.max(...ps.map((p) => p[1])) });
+  }
+  return out;
+}
 
 export interface Room { w: number; d: number; h: number }
 /** 냉장고 패널 — 삼성 비스포크 계열 색(이름 · 색 · 유광 여부) */
@@ -135,6 +154,9 @@ export interface Design {
   cornerPantry?: boolean;
   /** 냉장고장 빼기 — true 면 냉장고 · 키큰장 묶음 없이 배치(그 자리는 일반장) */
   noFridge?: boolean;
+  /** 냉장고 · 키큰장만 있는 줄 — 이 벽 줄엔 하부장 · 상부장 · 상판 · 벽 마감 없이 냉장고(냉장고 자리를 이 벽으로 골랐을 때) · 키큰장만.
+   *  이웃 줄과 만나는 구석은 이 줄이 차지한다. 사용자 2026-11-16 평면도 불러오기 — 도면의 침실 쪽 벽을 따라 선 냉장고 · 키큰장 줄 */
+  tallOnly?: WallId[];
   /** 바라는 것(프롬프트) — 배치안 점수 가중치에 반영. storage 수납 · open 답답하지 않게 · flow 동선 · cook 요리 · dine 식사 */
   wants?: Want[];
   /** 통로 · 여유 기준 — 바꾼 것만(나머지는 CLEAR_DEFAULT). clearOf 로 읽는다 */
@@ -162,6 +184,12 @@ export interface Design {
   splash?: Partial<Record<WallId, SplashCfg>>;
   /** 식탁 — 한샘 식탁 · 식탁의자(홈뷰 상품). shape 원형 · 타원 · 4각, seats 4 · 6인, code 상품, where 거실 쪽(기본) · 부엌 가운데, rot 더 돌림(도), pos 사용자 자리 */
   dining?: { on: boolean; shape: 'round' | 'oval' | 'rect'; seats: 4 | 6; code?: string; where?: 'living' | 'kitchen'; rot?: number; pos?: { x: number; z: number; rot: number } };
+  /** 천장 조명을 옮긴 자리 — 번호(0 = 메인 조명, 1~9 = 다운라이트)마다. 없으면 기본 자리(lampSpot) */
+  lamps?: Record<number, LampPos>;
+  /** 평면도에서 읽은 집 한 채 — 있으면 집 모드(집 전체 3D, 거실 상자 대신 집의 방들). 사용자 2026-11-16 「도면 이미지를 입력받아서 바로 3D 공간을 만들고」 */
+  house?: HouseInfo;
+  /** 집 모드 — 엔진 원점(부엌 방 안쪽 왼쪽 위 모서리)의 집 좌표(mm). 엔진 좌표 = 집 좌표 − houseAt */
+  houseAt?: { x: number; z: number };
   /** 가전 — 카탈로그 모델기호(쿡탑 · 후드 · 싱크볼 · 수전 · 식기세척기 · 오븐). 없으면 기본 */
   appliance?: Partial<Record<'hob' | 'hood' | 'sink' | 'faucet' | 'dish' | 'oven', string>>;
   openings: Opening[];
@@ -262,6 +290,22 @@ export function cabSpan(d: Design, w: WallId): [number, number] {
   if (w === nextWall(ow) && !(d.wing.b > 0)) return [-WALL_THICK, L];
   return [0, L];
 }
+/* ───────── 천장 조명 자리 — 사용자 2026-11-12 「조명 추가하면 위치가 보이도록해서 어느 위치에 배치되는지 확인하고 이동 회전 되도록해」 ───────── */
+/** 천장 조명 개수 — 메인 조명 1 + 다운라이트 9(3×3). 개수는 늘 같다(조명 개수가 바뀌면 3D 가 모든 재질 셰이더를 다시 짓는다) */
+export const LAMP_COUNT = 10;
+/** 조명 자리(방 안 mm) · 회전(도, 위에서 봐 three 회전 방향) · 기울기(도 — 다운라이트가 회전 방향으로 기울어 비춘다) */
+export interface LampPos { x: number; z: number; rot?: number; tilt?: number }
+/** i 번 조명 자리 — 옮긴 자리가 있으면 그 자리(방 안 · 벽에서 100 으로 당긴다), 없으면 기본: 0 = 방 가운데, 1~9 = 3×3 격자 칸 가운데(x 먼저).
+ *  회전은 0~359, 기울기는 0~45(메인 조명은 기울지 않는다) */
+export function lampSpot(d: Design, i: number): Required<LampPos> {
+  const { w, d: dep } = d.room, k = i - 1, c = d.lamps?.[i];
+  const def = i === 0 ? { x: w / 2, z: dep / 2 } : { x: (Math.floor(k / 3) + 0.5) * w / 3, z: ((k % 3) + 0.5) * dep / 3 };
+  const cl = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(Math.max(lo, hi), v));
+  return {
+    x: c ? cl(c.x, 100, w - 100) : def.x, z: c ? cl(c.z, 100, dep - 100) : def.z,
+    rot: (((Math.round(c?.rot ?? 0) % 360) + 360) % 360), tilt: i === 0 ? 0 : cl(c?.tilt ?? 0, 0, 45),
+  };
+}
 /** 거실 맞은편 벽의 기본 창(발코니형, 맞은편 벽(10) 기준 t) — 그 자리에 사용자가 공간 요소를 놓으면 뺀다(구멍이 겹치지 않게) */
 export function livingWindow(d: Design): { t: number; w: number; h: number; sill: number } | null {
   const ln = d.openWall != null ? wallLine(d, 10) : null;
@@ -299,7 +343,7 @@ export function newOpening(kind: OpeningKind, r: Room, wall: WallId, t?: number)
   const i = OPENING_INFO[kind];
   const L = wallLength(r, wall);
   const w = Math.min(i.w, L - 200);
-  return { id: newId('o'), kind, wall, t: t ?? Math.max(100, (L - w) / 2), w, h: i.h, sill: i.sill, depth: i.depth };
+  return { id: newId('o'), kind, wall, t: t ?? Math.max(100, (L - w) / 2), w, h: kind === 'bump' ? r.h : i.h, sill: i.sill, depth: i.depth, ...(i.into ? { into: i.into } : {}) };
 }
 
 /** 개구부를 벽 안으로 (끝에서 50 띄움). 붙은 벽이 없어졌으면(거실을 없앰 · 그 벽을 트인 쪽으로) 부엌 벽으로 */
@@ -308,8 +352,11 @@ export function clampOpening(o: Opening, d: Design) {
   if (!wallLine(d, o.wall)) o.wall = d.openWall != null ? nextWall(d.openWall) : 0;
   const L = wallLine(d, o.wall)!.L;
   const i = OPENING_INFO[o.kind];
-  o.w = Math.max(i.minW, Math.min(i.maxW, o.w, L - 100));
-  o.t = Math.max(50, Math.min(L - 50 - o.w, o.t));
+  // 돌출은 벽 끝(구석)까지 붙을 수 있다 — 이웃 방 모서리는 대개 구석에 있다
+  const gap = o.kind === 'bump' ? 0 : 50;
+  o.w = Math.max(i.minW, Math.min(i.maxW, o.w, L - 2 * gap));
+  o.t = Math.max(gap, Math.min(L - gap - o.w, o.t));
+  if (o.kind === 'bump') { o.h = r.h; o.into = Math.max(100, Math.min(2000, Math.round(o.into ?? i.into ?? 400))); }
   o.h = Math.max(300, Math.min(r.h - (o.kind === 'window' ? 50 : 0), o.h));
   if (o.kind === 'window') o.sill = Math.max(0, Math.min(r.h - o.h - 50, o.sill));
   // 추가 영역 — 0 ~ 벽 끝까지

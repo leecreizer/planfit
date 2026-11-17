@@ -96,7 +96,7 @@ export const POST_DEFAULTS: PostSettings = {
   aoKind: 'both', aoRadius: 0.15,
   traa: true,
   // 노출 배율 — 조명 패널 노출 × 이 값. 실사(AgX)는 ×1.5, 실시간은 같은 AgX 로 1.4 에서 밝기 170(실사 158)이라 1.25
-  toneMapping: 'aces', exposure: 1.5, contrast: 1, saturation: 1, vignette: 0.06,
+  toneMapping: 'neutral', exposure: 1.5, contrast: 1, saturation: 1, vignette: 0.06,
   bloom: true, bloomStrength: 0.1, bloomThreshold: 1, bloomRadius: 0.4,
   // 거울이 환경맵이라 크게·흐리게 비쳤다(사용자 지적 2026-10-29) → 평면 반사 보통(화면의 60%)
   reflect: 'mid',
@@ -119,6 +119,7 @@ const QUALITY: Record<GIQuality, [number, number]> = { low: [1, 12], mid: [2, 8]
 const TONE: Record<ToneMap, THREE.ToneMapping> = { agx: THREE.AgXToneMapping, neutral: THREE.NeutralToneMapping, aces: THREE.ACESFilmicToneMapping };
 
 export type RasterRenderer = THREE.WebGLRenderer | WebGPURenderer;
+export type RasterDebug = 'off' | 'ao' | 'flat' | 'flatao';
 export interface Raster {
   kind: 'webgpu' | 'webgl';
   renderer: RasterRenderer;
@@ -132,6 +133,8 @@ export interface Raster {
   /** 멈춘 뒤 더 그릴 프레임 수 — 시간 누적(TRAA·SSGI)이 수렴하도록. WebGL(GTAO)은 0 */
   settleFrames: number;
   post: PostSettings;
+  /** 보기 점검용 출력 — ao: 화면 AO 만(흑백) · flat: 장면 색 그대로(후처리 빛 없음) · flatao: 장면 색 × AO. WebGPU 만 */
+  setDebug?(d: RasterDebug): void;
   /** 이 렌더러가 반영하는 후처리 항목 — 나머지는 메뉴에서 끈다 */
   supports: ReadonlySet<keyof PostSettings>;
   setPost(p: Partial<PostSettings>): void;
@@ -222,6 +225,7 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
   let pipeline: RenderPipeline | null = null;
   let gi: any = null;
   let rebuild = () => {};
+  let debug: RasterDebug = 'off';
   // 색 보정은 톤매핑 뒤(화면 색) — 값만 바뀌면 그래프를 다시 만들지 않는다
   const u = { contrast: uniform(post.contrast), saturation: uniform(post.saturation), vignette: uniform(post.vignette) };
   const gtaoMix = uniform(Math.min(1, post.ao));   // GTAO 를 섞는 세기(AO 세기 슬라이더)
@@ -385,11 +389,17 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
           for (const n of (me as any).sssNodes ?? []) n.dispose?.();
           cache.delete('sss'); (me as any).sssNodes = (me as any).sss = undefined;
         }
-        const input = withSSR(beauty());
+        // 보기 점검(라이트맵만 · AO만 …) — 후처리 빛(SSGI · 반사 · 공간감 · 블룸)은 빼고 장면 색 · AO 만
+        const input = debug === 'ao' ? once('dbg-ao', () => vec4(vec3(gtaoAO()), float(1)))
+          : debug === 'flat' ? color
+          : debug === 'flatao' ? once('dbg-flatao', () => vec4(color.rgb.mul(gtaoAO()), color.a))
+          : withSSR(beauty());
         if (post.traa) for (const [b, t] of traaOf) if (b !== input) { t.dispose(); traaOf.delete(b); }
         let c: any = post.traa ? getTraa(input) : input;
-        c = vec4(c.rgb.mul(depthFactor), c.a);
-        if (post.bloom) c = vec4(c.rgb.add(glow.rgb), c.a);
+        if (debug === 'off') {
+          c = vec4(c.rgb.mul(depthFactor), c.a);
+          if (post.bloom) c = vec4(c.rgb.add(glow.rgb), c.a);
+        }
         const shown: any = renderOutput(c);          // 렌더러의 톤매핑·노출 → sRGB
         let rgb = saturation(shown.rgb, u.saturation);
         rgb = rgb.sub(0.5).mul(u.contrast).add(0.5);
@@ -407,6 +417,7 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
     },
     setSize(w, h) { renderer.setSize(w, h); },
     render() { pipeline?.render(); },
+    setDebug(d) { if (d === debug) return; debug = d; rebuild?.(); },
     setPost(p) {
       const structural = (['ssgi', 'aoKind', 'denoise', 'traa', 'bloom', 'toneMapping', 'ssr', 'sss'] as const).some(k => k in p && p[k] !== post[k]);
       Object.assign(post, p);

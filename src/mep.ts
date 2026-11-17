@@ -108,7 +108,7 @@ function subtract(a: number, b: number, cuts: P2[]): P2[] {
 /** 벽 인입점 · 콘센트를 붙일 수 있는 벽 — 부엌 벽(입구 자리 빼고) · 날개벽 · 거실 벽 · 벽 너머 공간 안쪽 세 벽(room3d sideRoom 과 같은 자리) */
 export function mountWalls(d: Design): WallSeg[] {
   const out: WallSeg[] = [];
-  const doors = (w: AnyWall): P2[] => d.openings.filter((o) => o.wall === w && o.depth).map((o) => [o.t, o.t + o.w]);
+  const doors = (w: AnyWall): P2[] => d.openings.filter((o) => o.wall === w && (o.depth || o.kind === 'bump' || o.kind === 'open')).map((o) => [o.t, o.t + o.w]);
   const line = (w: AnyWall, space: WallSeg['space']) => {
     const ln = wallLine(d, w);
     if (ln) for (const [t0, t1] of subtract(0, ln.L, doors(w))) out.push({ a: P(ln, t0, 0), b: P(ln, t1, 0), n: ln.n, space, wall: w });
@@ -120,6 +120,15 @@ export function mountWalls(d: Design): WallSeg[] {
     if (wa > 1) out.push({ a: P(f, 0, 0), b: P(f, wa, 0), n: f.n, space: 'kitchen', wall: d.openWall });
     if (wb > 1) out.push({ a: P(f, L - wb, 0), b: P(f, L, 0), n: f.n, space: 'kitchen', wall: d.openWall });
     for (const w of [10, 11, 12] as AnyWall[]) line(w, 'living');
+  }
+  // 돌출 — 앞면 · 양옆면이 벽이다
+  for (const o of d.openings) {
+    const ln = o.kind === 'bump' ? wallLine(d, o.wall) : null;
+    if (!ln) continue;
+    const u = o.into ?? 0, t0 = o.t, t1 = o.t + o.w;
+    out.push({ a: P(ln, t0, u), b: P(ln, t1, u), n: ln.n, space: 'kitchen', op: o.id });
+    if (t0 > 1) out.push({ a: P(ln, t0, 0), b: P(ln, t0, u), n: [-ln.dir[0], -ln.dir[1]], space: 'kitchen', op: o.id });
+    if (t1 < ln.L - 1) out.push({ a: P(ln, t1, 0), b: P(ln, t1, u), n: ln.dir, space: 'kitchen', op: o.id });
   }
   for (const o of d.openings) {
     const ln = o.depth ? wallLine(d, o.wall) : null;

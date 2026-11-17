@@ -230,7 +230,7 @@ function wallGeo(d: Design, w: WallId): THREE.ExtrudeGeometry {
   const xs0 = shoulderAtStart ? 0 : -WALL_T, xs1 = shoulderAtEnd ? L : L + WALL_T;
   const shape = new THREE.Shape();
   shape.moveTo(xs0, 0); shape.lineTo(xs1, 0); shape.lineTo(xs1, r.h); shape.lineTo(xs0, r.h); shape.closePath();
-  for (const o of d.openings) if (o.wall === w) shape.holes.push(holePath(o));
+  for (const o of d.openings) if (o.wall === w && o.kind !== 'bump') shape.holes.push(holePath(o));
   const geo = new THREE.ExtrudeGeometry(shape, { depth: WALL_T, bevelEnabled: false });
   geo.translate(0, 0, -WALL_T);
   // 벽지 UV = mm 로 (바깥 면 포함 — 반복은 재질 repeat 대신 직접)
@@ -314,6 +314,13 @@ function openingObj(d: Design, o: Opening, trim: THREE.Material, pick: THREE.Obj
   const info = OPENING_INFO[o.kind];
   const c = o.t + o.w / 2;
   const th = 15;
+  // 돌출 — 벽 재질 덩어리(천장까지)를 방 안쪽으로. 벽에 구멍은 없다
+  if (o.kind === 'bump') {
+    const u = o.into ?? 400, m = box(o.w, d.room.h, u, mat('bumpWall', () => new THREE.MeshStandardMaterial({ color: '#f1eee8', roughness: 0.92 })), c, d.room.h / 2, u / 2);
+    m.castShadow = m.receiveShadow = true; pick.push(m);
+    g.add(m);
+    return g;
+  }
   // 개구부 안쪽 벽 두께 마감 — 위 · 양옆
   g.add(box(o.w, 12, WALL_T, trim, c, o.sill + o.h - 6, -WALL_T / 2));
   for (const x of [o.t + 6, o.t + o.w - 6]) g.add(box(12, o.h, WALL_T, trim, x, o.sill + o.h / 2, -WALL_T / 2));
@@ -359,7 +366,7 @@ function openingObj(d: Design, o: Opening, trim: THREE.Material, pick: THREE.Obj
       leaf.add(box(o.w - 10, o.h - 10, 40, mat('doorLeaf', () => new THREE.MeshStandardMaterial({ color: '#efece6', roughness: 0.45 })), o.w / 2, o.h / 2, -20));
       leaf.add(box(20, 20, 140, mat('doorMetal', () => new THREE.MeshStandardMaterial({ color: '#888', metalness: 0.8, roughness: 0.3 })), o.w - 90, 1000, -20));
       g.add(leaf);
-    } else g.add(sideRoom(o, info.color, d.room.h, roomWall));
+    } else if (o.depth) g.add(sideRoom(o, info.color, d.room.h, roomWall));
   }
   if (o.depth) {
     // 벽 너머 공간 이름 — 입구 위

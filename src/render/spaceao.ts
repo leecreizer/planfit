@@ -12,13 +12,14 @@ import * as THREE from 'three';
 // @ts-expect-error — 타입 선언이 없는 three 부속(상자 묶어 넣기)
 import { potpack } from 'three/addons/libs/potpack.module.js';
 import type { LightIn } from './spaceao.worker';
-import { shared } from '../dispose';
+import { isShared, shared } from '../dispose';
 export type { LightIn };
 
 const LIFT = 0.015, PAD = 2, MAX_SIDE = 2048, CELL_MIN = 0.04, WORKERS = Math.min(12, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));   // 4개 고정이었다 — 코어 24 PC 에서 광선이 대부분이라 작업자 수만큼 빨라진다
 const BOUNCE_RAYS = 24;
-/** 한 번 튄 빛 → 여러 번 튐 어림 배율(흰 벽 방, 반사율 ~0.6 기준 1/(1-ρ·f) ≈ 1.6) */
-const MULTI = 1.6;
+/** 두 번 튄 빛까지 광선으로 센 뒤 나머지 튐 어림 배율 — 예전엔 한 번만 세고 1.6 을 곱해 바닥 나무색 · 햇빛 자리 빛이 벽 · 천장에 번지지 않았다
+ *  (사용자 2026-11-17 「라이트맵 공간감이 라이트맵 굽기랑 차이가 심한데」 → 2번 — 여러 번 튐까지) */
+const MULTI = 1.2;
 /** 공간 면 — buildRoom 이 만든 이름. 합친(batch) 뒤엔 room-shell */
 const SHELL = /^(room-shell|floor|living-floor|ceiling|curtain-box|wall-)/;   // 부엌: 부엌·거실 바닥 · 천장 · wall-k{벽}·wall-l{거실 벽}
 
@@ -76,8 +77,9 @@ let carry: { name: string; geo: THREE.BufferGeometry }[] | null = null;
 /** 방을 버리기 전 — 라이트맵 텍스처는 두고 옛 메시 지오메트리만 떠 둔다(옛 메시는 곧 버려진다). 진행 중 굽기는 버린다 */
 export function detachSpaceAO() {
   carry?.forEach(c => c.geo.dispose());
-  carry = cur.tex ? cur.meshes.map(m => ({ name: m.name, geo: m.geometry.clone() })) : null;
-  cur.meshes = [];
+  // 부엌 장(받는 면 · userData.lmK)은 방과 따로 산다 — 방을 다시 만들어도 장 메시는 그대로라 라이트맵을 단 채 둔다
+  carry = cur.tex ? cur.meshes.filter(m => !m.userData.lmK).map(m => ({ name: m.name, geo: m.geometry.clone() })) : null;
+  cur.meshes = cur.meshes.filter(m => m.userData.lmK && m.parent);
   seq++;
 }
 const SHELL_OF = (room: THREE.Object3D) => {
@@ -100,34 +102,67 @@ export function carrySpaceAO(room: THREE.Object3D, apply: (meshes: THREE.Mesh[],
     if (g !== m.geometry) g.dispose();
     return ok;
   });
-  if (!same) { old.forEach(c => c.geo.dispose()); cur.tex.dispose(); cur.tex = null; cur.base = cur.lamp = undefined; return false; }
+  if (!same) {
+    // 장에 단 라이트맵도 같이 뗀다 — 텍스처를 놓으므로(장은 다음 굽기에서 다시)
+    onClear?.(cur.meshes.filter(m => m.userData.lmK)); cur.meshes = [];
+    old.forEach(c => c.geo.dispose()); cur.tex.dispose(); cur.tex = null; cur.base = cur.lamp = undefined; return false;
+  }
   R.forEach((m, i) => { const g = m.geometry; m.geometry = old[i].geo; g.dispose(); });
-  cur.meshes = R;
+  cur.meshes = [...R, ...cur.meshes.filter(m => m.userData.lmK && m.parent)];
   apply(R, cur.tex);
   return true;
 }
 /** 시험 도구용 — 지금 라이트맵(조도, 반정밀 RGBA) */
 export function spaceAOTexture() { return cur; }
+/** 장면에 붙어 있나 — 부엌을 새로 지으면 옛 장 메시는 옛 묶음(장면에서 뗀)에 그대로 붙어 있어 parent 만으로는 모른다 */
+const live = (m: THREE.Object3D) => { let p = m; while (p.parent) p = p.parent; return !!(p as THREE.Scene).isScene; };
+/** 부엌을 새로 지었을 때 — 라이트맵을 이어 단 새 장 메시로 바꾼다(scene.ts setKitchen). 옛 장 메시는 뺀다 */
+export function setKitchenLM(meshes: THREE.Mesh[]) { cur.meshes = [...cur.meshes.filter(m => !m.userData.lmK), ...meshes]; }
 
-type Chart = { cell?: number; mesh: number; tris: number[]; ax: number; sg: number; plane: number; u: number; v: number; u0: number; v0: number; u1: number; v1: number; box?: { w: number; h: number; x: number; y: number } };
+type Chart = { skip?: boolean; cell?: number; mesh: number; tris: number[]; ax: number; sg: number; plane: number; u: number; v: number; u0: number; v0: number; u1: number; v1: number; box?: { w: number; h: number; x: number; y: number } };
 
-/** 재질 반사율(rgb) — 색 × (무늬 이미지가 있으면 평균 0.5 어림) */
+/** 무늬 이미지의 평균 색(선형) — 8×8 로 줄여 평균. 못 읽으면 회색 0.5 */
+const texAvgCache = new WeakMap<THREE.Texture, [number, number, number]>();
+let avgCanvas: HTMLCanvasElement | null = null;
+function texAvg(t: THREE.Texture): [number, number, number] {
+  const hit = texAvgCache.get(t); if (hit) return hit;
+  let out: [number, number, number] = [0.5, 0.5, 0.5];
+  try {
+    const img = t.image as CanvasImageSource & { width?: number };
+    if (img && (img.width ?? 0) > 0) {
+      avgCanvas ??= document.createElement('canvas'); avgCanvas.width = avgCanvas.height = 8;
+      const g = avgCanvas.getContext('2d', { willReadFrequently: true })!;
+      g.clearRect(0, 0, 8, 8); g.drawImage(img, 0, 0, 8, 8);
+      const d = g.getImageData(0, 0, 8, 8).data, srgb = t.colorSpace === THREE.SRGBColorSpace;
+      const lin = (v: number) => (srgb ? THREE.SRGBToLinear(v / 255) : v / 255);
+      const a = [0, 0, 0]; for (let i = 0; i < 64; i++) for (let c = 0; c < 3; c++) a[c] += lin(d[i * 4 + c]);
+      out = [a[0] / 64, a[1] / 64, a[2] / 64];
+    }
+  } catch { /* 다른 출처 · 압축 텍스처 — 어림값 */ }
+  texAvgCache.set(t, out);
+  return out;
+}
+/** 재질 반사율(rgb) — 색 × 무늬 이미지 평균 색. 예전엔 무늬가 있으면 0.5 로 어림해 나무 바닥이 회색처럼 빛을 돌려줬다(나무색이 벽 · 천장에 안 묻었다) */
 function albedoOf(m: THREE.Mesh): [number, number, number] {
   const mt = [m.material].flat()[0] as THREE.MeshStandardMaterial | undefined;
-  const c = mt?.color ?? new THREE.Color(0.6, 0.6, 0.6), k = mt?.map ? 0.5 : 1;
-  const cl = (x: number) => Math.min(0.9, Math.max(0.04, x * k));
-  return [cl(c.r), cl(c.g), cl(c.b)];
+  const c = mt?.color ?? new THREE.Color(0.6, 0.6, 0.6), k = mt?.map ? texAvg(mt.map) : [1, 1, 1];
+  const cl = (x: number) => Math.min(0.9, Math.max(0.04, x));
+  return [cl(c.r * k[0]), cl(c.g * k[1]), cl(c.b * k[2])];
 }
 
 /** 굽기 — room 의 공간 면에, room · extra(장)의 보이는 불투명 메시를 가림으로. 끝나면 apply(공간 메시, 라이트맵)를 부르고 걸린 시간을 돌려준다 */
 export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[], light: LightIn, inside: THREE.Box3,
   apply: (meshes: THREE.Mesh[], tex: THREE.DataTexture, avg?: SpaceAvg, fade?: boolean) => void, clear: (meshes: THREE.Mesh[]) => void,
-  qual: { cell: number; bounce: number } = { cell: CELL_MIN, bounce: BOUNCE_RAYS }): Promise<string | null> {
+  qual: { cell: number; bounce: number } = { cell: CELL_MIN, bounce: BOUNCE_RAYS }, kitchen: THREE.Mesh[] = []): Promise<string | null> {
   const my = ++seq, t0 = performance.now();
   room.updateMatrixWorld(true); extra.forEach(o => o.updateMatrixWorld(true));
-  // ---- 받는 면 — 공간 면 메시(불투명)
-  const R = SHELL_OF(room);
-  if (!R.length) return null;
+  // ---- 받는 면 — 공간 면 메시(불투명) + 부엌 장의 판 면(kitchen — 고르기는 scene.ts kitchenReceivers). 한 장의 라이트맵에 같이 굽는다:
+  //   장 면에 든 빛 · 튄 빛이 벽 · 바닥과 같은 계산 · 같은 단위라 이음이 없고, 장 면을 맞은 튄 광선도 그 자리 빛을 읽는다
+  //   (사용자 2026-11-17 「SSR 모드에서는 왜 라이트맵을 구워서 적용이 안되지?」 → 1번 — 공간 라이트맵을 장까지)
+  const shellR = SHELL_OF(room);
+  if (!shellR.length) return null;
+  const R = [...shellR, ...kitchen.filter(live)];
+  for (const m of R) m.userData.lmK = !shellR.includes(m);
 
   // ---- 조각(평면) 나누기 — 월드 좌표 축 정렬 면. 삼각형 법선의 큰 축 · 방향 · 평면 위치(5mm)
   const geos = R.map(m => (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()));
@@ -150,6 +185,18 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     }
   });
   const list = [...charts.values()];
+  // 장 안쪽 면 — 면 앞 5cm 가 장 메시 상자 안이면(문 뒤 · 장 속 칸 · 장끼리 맞붙은 옆면 · 상판 밑) 굽지 않고 방 평균 한 칸(아래 dummy)을 같이 쓴다.
+  //   보통 안 보이는데 장 표본의 대부분이었다(2026-11-17 실측 장 표본 15만 · 굽기 15초)
+  const kBoxes = R.slice(shellR.length).map((m) => new THREE.Box3().setFromObject(m));
+  if (kBoxes.length) {
+    const pr = new THREE.Vector3();
+    for (const c of list) {
+      if (c.mesh < shellR.length) continue;
+      pr.setComponent(c.ax, c.plane + c.sg * 0.05); pr.setComponent(c.u, (c.u0 + c.u1) / 2); pr.setComponent(c.v, (c.v0 + c.v1) / 2);
+      if (kBoxes.some((b) => b.containsPoint(pr))) c.skip = true;
+    }
+  }
+  const dummy = { w: 3, h: 3, x: 0, y: 0 };
   // ---- 텍셀 크기 — 전체 면적이 한 장(최대 2048)에 들어가게, 4cm 보다 촘촘하진 않게
   const area = list.reduce((s, c) => s + (c.u1 - c.u0 + 0.04) * (c.v1 - c.v0 + 0.04), 0);
   let cell = Math.max(qual.cell, Math.sqrt(area / (0.55 * 1024 * 1024)));
@@ -158,10 +205,12 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     // 얇은 조각(한 변 25cm 미만 — 걸레받이 6cm·몰딩·창대 옆면)은 텍셀을 1/4(1cm)로 — 4cm 면 두 칸뿐이라 바닥 모서리 쪽 그늘 변화가 안 담겨
     // 밝은 띠로 보였다(사용자 지적 2026-11-04 「걸레받이 라이트맵도 공간하고 똑같이」)
     list.forEach(c => {
-      c.cell = Math.min(c.u1 - c.u0, c.v1 - c.v0) < 0.25 ? Math.max(0.01, cell / 4) : cell;
+      if (c.skip) return;
+      // 장 면은 얇은 조각도 같은 칸 — 장 판 옆면(두께 18mm) · 문 테두리가 수천 개라 1/4 칸이면 표본이 7배(33만)로 늘고 굽기가 27초 걸렸다(2026-11-17 실측)
+      c.cell = c.mesh < shellR.length && Math.min(c.u1 - c.u0, c.v1 - c.v0) < 0.25 ? Math.max(0.01, cell / 4) : cell;
       c.box = { w: Math.ceil((c.u1 - c.u0) / c.cell) + 1 + 2 * PAD, h: Math.ceil((c.v1 - c.v0) / c.cell) + 1 + 2 * PAD, x: 0, y: 0 };
     });
-    const boxes = list.map(c => c.box!);
+    const boxes = [...list.filter(c => !c.skip).map(c => c.box!), dummy];
     dims = potpack(boxes) as { w: number; h: number };
     if (Math.max(dims.w, dims.h) <= MAX_SIDE) break;
     cell *= Math.max(dims.w, dims.h) / MAX_SIDE * 1.05;
@@ -172,6 +221,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   const q = new THREE.Vector3();
   for (const c of list) {
     const g = geos[c.mesh], pos = g.getAttribute('position'), uv1 = g.getAttribute('uv1') as THREE.BufferAttribute, mw = R[c.mesh].matrixWorld;
+    if (c.skip) { for (const tri of c.tris) for (let k = 0; k < 3; k++) uv1.setXY(tri * 3 + k, (dummy.x + 1.5) / W, (dummy.y + 1.5) / H); continue; }
     for (const tri of c.tris) for (let k = 0; k < 3; k++) {
       const vi = tri * 3 + k; q.fromBufferAttribute(pos, vi).applyMatrix4(mw);
       uv1.setXY(vi, (c.box!.x + PAD + (q.getComponent(c.u) - c.u0) / c.cell! + 0.5) / W, (c.box!.y + PAD + (q.getComponent(c.v) - c.v0) / c.cell! + 0.5) / H);
@@ -183,6 +233,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   // 방 밖을 보는 조각(벽 바깥면·벽 윗면)은 재지 않는다 — 안 보이는데 표본의 1/3 이었다(실측 137k 중 45k 가 벽 속·밖)
   const probe = new THREE.Vector3();
   list.forEach((c, ci) => {
+    if (c.skip) return;
     const b = c.box!;
     probe.setComponent(c.ax, c.plane + c.sg * 0.05); probe.setComponent(c.u, (c.u0 + c.u1) / 2); probe.setComponent(c.v, (c.v0 + c.v1) / 2);
     if (!inside.containsPoint(probe)) return;
@@ -212,8 +263,10 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   const smpA = new Float32Array(smp);
 
   // ---- 1단계: 직접 닿는 빛(씨앗) · 창 하늘빛 · 다운라이트 층 · 묻힘
-  const d1 = await runJobs(key, { occ, uv: uvA, alb, nShell }, smpA, 10, { mode: 'direct', light, rays: 32 }, undefined, String(my));
-  if (my !== seq || R.some(m => !m.parent)) { geos.forEach(g => g.dispose()); return null; }
+  // 묻힘 검사의 「벽 뒤」는 공간 면만 — 장 판을 맞은 것은 벽 속이 아니다(받는 면엔 장도 있지만 앞쪽 nWall 개만 공간 면)
+  const nWall = geos.slice(0, shellR.length).reduce((s, g) => s + g.getAttribute('position').count / 3, 0);
+  const d1 = await runJobs(key, { occ, uv: uvA, alb, nShell }, smpA, 10, { mode: 'direct', light, rays: 32, nWall }, undefined, String(my));
+  if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
   const N = W * H;
   // seed = 6 칸(기본 rgb · 조명 층 rgb), 나머지는 3 칸
   const seed = new Float32Array(N * 6), sky = new Float32Array(N * 3), lampD = new Float32Array(N * 3), has = new Uint8Array(N);
@@ -236,16 +289,36 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
 
   // ---- 2단계: 한 번 튄 빛(두 층)
   const d2 = await runJobs(key, null, smpA, 6, { mode: 'bounce', light, rays: qual.bounce, src: seed, W, H, avg }, new Int32Array(texOf), String(my));
-  if (my !== seq || R.some(m => !m.parent)) { geos.forEach(g => g.dispose()); return null; }
+  if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
   const bounce = new Float32Array(N * 3), lampB = new Float32Array(N * 3);
   texOf.forEach((ti, i) => { if (has[ti]) for (let c = 0; c < 3; c++) { bounce[ti * 3 + c] = d2.out[i * 6 + c]; lampB[ti * 3 + c] = d2.out[i * 6 + 3 + c]; } });
   dilate([bounce, lampB], has.slice(), chartOf, W, H, 3);
+  // ---- 3단계: 두 번 튄 빛 — 면이 내보내는 빛 = 직접 든 빛 + 한 번 튄 빛. 다시 모으면 1 · 2 번 튐이 같이 담긴다(햇빛 자리 → 바닥 → 벽 · 천장)
+  {
+    const src2 = new Float32Array(N * 6), avg2 = [0, 0, 0, 0, 0, 0]; let n2 = 0;
+    for (let i = 0; i < N; i++) {
+      for (let c = 0; c < 3; c++) { src2[i * 6 + c] = seed[i * 6 + c] + bounce[i * 3 + c]; src2[i * 6 + 3 + c] = seed[i * 6 + 3 + c] + lampB[i * 3 + c]; }
+      if (has[i]) { for (let c = 0; c < 6; c++) avg2[c] += src2[i * 6 + c]; n2++; }
+    }
+    avg2.forEach((_, c) => (avg2[c] /= Math.max(1, n2)));
+    const d3 = await runJobs(key, null, smpA, 6, { mode: 'bounce', light, rays: qual.bounce, src: src2, W, H, avg: avg2 }, new Int32Array(texOf), String(my));
+    if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
+    bounce.fill(0); lampB.fill(0);
+    texOf.forEach((ti, i) => { if (has[ti]) for (let c = 0; c < 3; c++) { bounce[ti * 3 + c] = d3.out[i * 6 + c]; lampB[ti * 3 + c] = d3.out[i * 6 + 3 + c]; } });
+    dilate([bounce, lampB], has.slice(), chartOf, W, H, 3);
+  }
   // 튄 빛은 넓게 번지는 빛이라 크게 번지게(광선 잡티 제거), 직접 든 빛은 그림자 가장자리가 살게 조금만 — 모두 조각 안에서만
   blurChart(bounce, chartOf, W, H, 2, 3); blurChart(lampB, chartOf, W, H, 2, 3);
   blurChart(sky, chartOf, W, H, 1, 1); blurChart(lampD, chartOf, W, H, 1, 1);
   // ---- 라이트맵 = 하늘 + 튄 빛 × 여러 번 튐 + 조명 층 × (지금 조명 밝기 / 구울 때 밝기) — 조명 밝기는 다시 굽지 않고 바로(setSpaceLamp)
   const base = new Float32Array(N * 3), lamp = new Float32Array(N * 3);
   for (let i = 0; i < N * 3; i++) { base[i] = sky[i] + bounce[i] * MULTI; lamp[i] = lampD[i] + lampB[i] * MULTI; }
+  // 장 안쪽 면이 같이 쓰는 칸 — 방 평균의 절반(장 속은 바깥보다 어둡다)
+  {
+    const sb = [0, 0, 0], sl = [0, 0, 0]; let nn = 0;
+    for (let i = 0; i < N; i++) if (has[i]) { for (let c = 0; c < 3; c++) { sb[c] += base[i * 3 + c]; sl[c] += lamp[i * 3 + c]; } nn++; }
+    for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) { const i = (dummy.y + y) * W + dummy.x + x; for (let c = 0; c < 3; c++) { base[i * 3 + c] = sb[c] / Math.max(1, nn) * 0.5; lamp[i * 3 + c] = sl[c] / Math.max(1, nn) * 0.5; } }
+  }
   const tex = new THREE.DataTexture(new Uint16Array(N * 4), W, H, THREE.RGBAFormat, THREE.HalfFloatType);
   tex.channel = 1; tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.colorSpace = THREE.LinearSRGBColorSpace;
   // ---- 면별 평균 — 다음에 방을 새로 만들면 굽는 동안 그 면에 먼저 단다(provisionalSpaceAO)
@@ -263,7 +336,8 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   // ---- 입히기 — 지오메트리에 uv1, 재질은 scene.ts 가(apply). 자리 라이트맵(평균)을 달아 둔 방이면 그 평균에서 서서히(fade)
   const fade = !!cur.provisional && cur.meshes.length === R.length && cur.meshes.every((m, i) => m === R[i]);
   clearSpaceAO(); seq = my;                  // clearSpaceAO 가 seq 를 올리지만 이 결과는 살린다
-  R.forEach((m, i) => { const old = m.geometry; m.geometry = geos[i]; old.dispose(); });
+  // 장 형상은 캐시(여러 장이 같이 쓴다)라 놓지 않는다 — 이 메시만 uv1 이 있는 제 사본으로 바꾼다
+  R.forEach((m, i) => { const old = m.geometry; m.geometry = geos[i]; if (!isShared(old)) old.dispose(); });
   cur.tex = tex; cur.meshes = R; cur.base = base; cur.lamp = lamp; onClear = clear;
   compose(1);                                // 방금 구운 조명 밝기 그대로(배율 1)
   apply(R, tex, new Map(R.map((m) => [m, meanOf(m.name)])), fade);
@@ -340,6 +414,8 @@ function collectOcc(room: THREE.Object3D, extra: THREE.Object3D[], skip: Set<THR
     // 조명 기구(빛나는 원판·테두리)는 빛을 가리지 않는다 — 조명 바로 옆이라 그림자 광선이 늘 걸린다
     if (m.name === 'contact-shadow' || m.name === SPACE_AO_NAME || m.name === PROD_AO_NAME || m.name === 'window-glass' || m.name === 'edge-lines' || m.name === 'lamp-fixture' || m.name === 'lamp-glow') return;
     const mt = [m.material].flat()[0] as THREE.Material | undefined; if (mt?.transparent && (mt.opacity ?? 1) < 0.6) return;
+    // 그리지 않는 판정 상자(창 · 문 고르기 — 재질만 숨김, 물체는 보임) — 창 구멍을 꽉 채워 창 하늘빛이 0 이 됐다(2026-11-17 실측: 라이트맵 평균 0.00)
+    if ([m.material].flat().every((x) => x && (x.visible === false || x.colorWrite === false))) return;
     const pos = m.geometry.getAttribute('position'), idx = m.geometry.index, n = idx ? idx.count : pos.count;
     for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(m.matrixWorld); occ.push(v.x, v.y, v.z); }
     const al = albedoOf(m); for (let t = 0; t < Math.floor(n / 3); t++) alb.push(...al);

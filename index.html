@@ -27,6 +27,11 @@
         <div class="sun-title">보기</div>
         <button data-look="mat" class="on"><b>재질</b><small>원본 모델 재질 그대로</small></button>
         <button data-look="line"><b>재질+라인</b><small>재질 위에 모서리 선</small></button>
+        <button data-look="lineonly"><b>라인</b><small>흰 면 위에 모서리 선만</small></button>
+        <button data-look="lm"><b>라이트맵만</b><small>구운 빛만 — 흰 면 · 실시간 조명 없음</small></button>
+        <button data-look="ao"><b>AO만</b><small>화면 그늘(AO) 흑백</small></button>
+        <button data-look="lmao"><b>라이트맵+AO</b><small>구운 빛 × 화면 그늘</small></button>
+        <button data-look="lmaoline"><b>라이트맵+AO+라인</b><small>위에 모서리 선까지</small></button>
       </div>
       <div id="mep-pop" class="mode-pop" hidden>
         <div class="sun-title">설비 보기 <small>체크한 설비를 투시하듯 — 장 · 벽은 반투명 · 실시간에서만</small></div>
@@ -44,7 +49,7 @@
       </div>
       <div id="perf-pop" class="mode-pop" hidden>
         <div class="sun-title">성능 <small>PC 사양에 맞춰 화질 조절</small></div>
-        <button data-perf="auto"><b>자동 (권장)</b><small id="perf-auto-sub">그래픽 카드로 고르고, 돌릴 때 버벅이면 한 단계 낮춤</small></button>
+        <button data-perf="auto"><b>자동 (권장)</b><small id="perf-auto-sub">기본 설정(고품질)으로 시작하고, 돌릴 때 버벅이면 한 단계 낮춤</small></button>
         <button data-perf="high"><b>고품질</b><small>선명도 1.5배 · 간접광(SSGI) 높음 · 블룸 · 촘촘한 라이트맵</small></button>
         <button data-perf="mid"><b>보통</b><small>선명도 1.25배 · 간접광 보통 · 그림자 2048</small></button>
         <button data-perf="low"><b>저사양 (노트북)</b><small>선명도 1배 · 간접광 대신 AO 만 · 블룸 끔 · 라이트맵 성기게</small></button>
@@ -65,7 +70,7 @@
         <div class="grp">그림자 <small>해 · 메인 조명</small></div>
         <label>진하기 <input id="sh-str" type="range" min="0" max="1" step="0.05"><input id="sh-str-v" class="val" type="number"></label>
         <label>부드럽게 <input id="sh-soft" type="range" min="0" max="10" step="0.5"><input id="sh-soft-v" class="val" type="number"></label>
-        <div class="grp">실내 조명 <small>천장 조명 — 설치 전이면 「없음」</small></div>
+        <div class="grp">실내 조명 <small>켜면 천장에 등기구가 보임 — 눌러서 끌어 옮기고 고리로 회전</small></div>
         <label>천장 조명 <select id="ceil-sel"></select></label>
         <label class="lamp-row">세기 <input id="lamp" type="range" min="0" max="3" step="0.05"><input id="lamp-v" class="val" type="number"></label>
         <label class="lamp-row">색온도 <input id="kelvin" type="range" min="2000" max="8000" step="100"><input id="kelvin-v" class="val" type="number"></label>

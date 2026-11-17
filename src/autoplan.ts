@@ -76,7 +76,7 @@ interface Run {
 export const PANTRY_W = 1000;
 const frameOf = (r: Room, w: WallId): Frame => { const f = wallFrame(r, w); return { o: f.o as [number, number], dir: f.dir as [number, number], n: f.n as [number, number] }; };
 
-function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: string[] = [], fridgeAt?: Design['fridgeAt'], openWall?: WallId | null, fridgeD = 720, pantry = false, runLen?: Design['runLen'], span?: (w: WallId) => [number, number], cornerFlip?: Design['cornerFlip']): Run[] {
+function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: string[] = [], fridgeAt?: Design['fridgeAt'], openWall?: WallId | null, fridgeD = 720, pantry = false, runLen?: Design['runLen'], span?: (w: WallId) => [number, number], cornerFlip?: Design['cornerFlip'], tallOnly: WallId[] = []): Run[] {
   const front = viewWalls(openWall).front;
   const viewName = (w: WallId) => wallName(openWall, w);
   const set = new Set(walls);
@@ -91,6 +91,13 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
     const n = nextWall(w);
     if (!set.has(n)) continue;
     const A = runs.get(w)!, B = runs.get(n)!;
+    // 키큰장 줄과 만나는 구석 — 키큰장 줄이 구석까지 가고, 옆 줄은 키큰장 깊이(냉장고면 냉장고 깊이)만큼 비우고 시작 · 끝
+    if (tallOnly.includes(A.wall) || tallOnly.includes(B.wall)) {
+      const TD = Math.max(BASE_D + 20, fridgeD);
+      if (tallOnly.includes(B.wall) && !tallOnly.includes(A.wall)) { A.cornerEnd = 'skip'; A.b = A.L - TD; A.wb = A.L - TD; A.fridgeCornerEnd = true; }
+      else { B.cornerStart = 'skip'; B.a = TD; B.wa = TD; B.fridgeCornerStart = true; }
+      continue;
+    }
     // 냉장고장을 이 코너 쪽 끝으로 골랐으면 — 냉장고가 코너에 서고 옆 줄은 냉장고 깊이(+EP)만큼 비움 (빌트인 냉장고장은 장 깊이 600 + EP)
     const FD = fridgeD;
     // 코너는 정면 벽 줄이 맡는다(정면장 우선) — 정면이 아닌 코너만 긴 벽 쪽. 옆 벽은 코너 깊이만큼 비우고 시작
@@ -109,7 +116,7 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
     // 옆 벽이 코너에서 입구(다용도실 · 팬트리 · 서브주방 · 낮은 창)까지 짧으면(코너 깊이 + 장 하나 600 미만) 그쪽엔 장을 두지 않는다 —
     // 코너가 아니게 되므로 정면(맡은) 줄은 일반장으로 벽까지, 옆 줄은 입구 너머부터
     {
-      const side = onA ? B : A, sb = blocks(openings, side.wall).base;
+      const side = onA ? B : A, sb = blocks(openings, side.wall, room).base;
       const free = onA ? Math.min(side.L, ...sb.map(([c0]) => c0).filter((c0) => c0 >= 0)) : side.L - Math.max(0, ...sb.map(([, c1]) => c1).filter((c1) => c1 <= side.L));
       if (sb.length && free < BASE_D + 600) {
         if (onA) { B.a = Math.max(BASE_D, free); B.wa = Math.max(WALL_D, free); }
@@ -121,7 +128,7 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
     }
     // 코너 팬트리장 — 한 코너만. 두 벽 모두 코너에서 1020 이 문 · 창(키큰장 높이) 없이 비어 있고 남는 벽이 1200 이상일 때
     if (pantryLeft) {
-      const tallHit = (r: Run, t0: number, t1: number) => { const b = blocks(openings, r.wall); return [...b.base, ...b.upper].some(([c0, c1]) => c1 > t0 && c0 < t1); };
+      const tallHit = (r: Run, t0: number, t1: number) => { const b = blocks(openings, r.wall, room); return [...b.base, ...b.upper].some(([c0, c1]) => c1 > t0 && c0 < t1); };
       const PW = PANTRY_W + 20;
       if (!tallHit(A, A.L - PW, A.L) && !tallHit(B, 0, PW) && A.L - PW >= 1200 && B.L - PW >= 1200) {
         pantryLeft = false;
@@ -134,7 +141,7 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
     }
     // 코너장 자리(코너장 폭 + 100)가 다용도실 · 서브주방 · 팬트리 입구 · 낮은 창과 겹치면 코너장을 빼고 일반장으로.
     // 코너 사각(깊이 600)은 막히지 않은 쪽 벽 줄이 일반장으로 채우고(앞이 트인 입구 쪽이라 문을 열 수 있다) 막힌 쪽은 그만큼 비운다
-    const hit = (r: Run, t0: number, t1: number) => blocks(openings, r.wall).base.some(([c0, c1]) => c1 > t0 && c0 < t1);
+    const hit = (r: Run, t0: number, t1: number) => blocks(openings, r.wall, room).base.some(([c0, c1]) => c1 > t0 && c0 < t1);
     const span = CORNER_W + 100;
     const cabBlocked = onA ? hit(A, A.L - span, A.L) : hit(B, 0, span);
     if (!cabBlocked) {
@@ -170,11 +177,19 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
 }
 
 /** 벽 구간에서 막힌 곳 — 문·통로는 위아래 전부, 창은 상부장·키큰장만(창대가 낮으면 하부장도).
- *  추가 영역(padL · padR)은 개구부 종류와 상관없이 위아래 전부 — 그 공간엔 장을 두지 않는다(사용자 지시 2026-11-06) */
-function blocks(op: Opening[], wall: WallId) {
+ *  추가 영역(padL · padR)은 개구부 종류와 상관없이 위아래 전부 — 그 공간엔 장을 두지 않는다(사용자 지시 2026-11-06).
+ *  돌출(bump)은 그 구간 위아래 전부(몰딩 여유 없이 딱 그 폭), 구석에 붙은 돌출은 이웃 벽도 그 깊이만큼 막는다(room 을 주면) */
+function blocks(op: Opening[], wall: WallId, room?: Room) {
   const base: [number, number][] = [], upper: [number, number][] = [];
+  if (room) for (const o of op) {
+    if (o.kind !== 'bump' || o.wall === wall || !isKitchenWall(o.wall)) continue;
+    const u = o.into ?? 0, Lo = wallLength(room, o.wall), Lw = wallLength(room, wall);
+    if (nextWall(o.wall) === wall && o.t + o.w >= Lo - 1) { base.push([0, u]); upper.push([0, u]); }
+    if (prevWall(o.wall) === wall && o.t <= 1) { base.push([Lw - u, Lw]); upper.push([Lw - u, Lw]); }
+  }
   for (const o of op) {
     if (o.wall !== wall) continue;
+    if (o.kind === 'bump') { base.push([o.t, o.t + o.w]); upper.push([o.t, o.t + o.w]); continue; }
     const span: [number, number] = [o.t - 50, o.t + o.w + 50];
     upper.push(span);
     if (o.kind !== 'window' || o.sill < 930) base.push(span);
@@ -284,6 +299,9 @@ export interface IslandInfo {
   cx: number; cz: number; rot: 0 | 90 | 180 | 270; len: number; frame: Frame;
   /** 장 줄에 붙였을 때 — 붙인 벽 · 붙인 끝(0 = t 0 쪽) · 그 줄에 넣은 코너장 */
   attached?: WallId; attachedEnd?: 0 | 1; corner?: { wall: WallId; t0: number; w: number };
+  /** 줄 끝에 붙였을 때 — 코너장이 아일랜드 쪽(붙인 끝 첫 장). 아일랜드가 벽까지 이어지고 벽 줄은 아일랜드 앞에서 시작한다.
+   *  tb = 아일랜드 뒷면의 그 벽 위 자리 · plus = 아일랜드 앞면이 그 벽 t 가 커지는 쪽을 봄 */
+  cornerIn?: { wall: WallId; tb: number; plus: boolean; w: number };
   /** T자로 붙었을 때 뒤쪽 — 양면 아일랜드는 반대 방향 코너장 */
   corner2?: { wall: WallId; t0: number; w: number };
   /** 형태 — 통판 마감 · 연계형 식탁 · 원형 식탁은 3D 에서 끝에 붙인다(식탁은 붙지 않은 끝) */
@@ -303,7 +321,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
   const W = (k: string) => widthsOf(mods(k));
   const items: Item[] = [], counters: Counter[] = [], splashes: Splash[] = [];
   const reasons: string[] = [], warnings: string[] = [];
-  const runs = makeRuns(room, v.walls, d.openings, reasons, useFix ? d.fridgeAt : undefined, d.openWall, d.fridgeKind === 'builtin' ? BASE_D + 20 : fridgeSpec(d).d + FRIDGE_GAP_BACK, !!v.pantry && !!mods('pantryCorner'), d.runLen, (w) => cabSpan(d, w), d.cornerFlip);
+  const runs = makeRuns(room, v.walls, d.openings, reasons, useFix ? d.fridgeAt : undefined, d.openWall, d.fridgeKind === 'builtin' ? BASE_D + 20 : fridgeSpec(d).d + FRIDGE_GAP_BACK, !!v.pantry && !!mods('pantryCorner'), d.runLen, (w) => cabSpan(d, w), d.cornerFlip, d.tallOnly ?? []);
   const P = (f: Frame, t: number, u: number): [number, number] => [f.o[0] + f.dir[0] * t + f.n[0] * u, f.o[1] + f.dir[1] * t + f.n[1] * u];
   const dot = (a: [number, number], b: [number, number]) => a[0] * b[0] + a[1] * b[1];
   const near = (x: number, y: number) => Math.abs(x - y) < 1;
@@ -367,24 +385,38 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
   };
   if (d.island) {
     const len = Math.max(hobOnIsland ? clear.hobIsland : 1200, Math.min(3600, Math.max(islFixLen, cfg.len)));
+    /** 1,200 하한 없이 — 줄 끝에 붙어 코너장이 아일랜드 쪽이면 이 길이 + 600(코너장 자리). 따로 선 아일랜드 하한(1,200)은 거기엔 맞지 않는다 */
+    const lenRaw = Math.max(hobOnIsland ? clear.hobIsland : 0, Math.min(3600, Math.max(islFixLen, cfg.len)));
+    /** 싱크 · 쿡탑이 들어가 사용자가 정한 길이보다 늘어난 만큼 — 가운데 기준 양쪽으로 반씩 */
+    const grow = Math.max(0, len - Math.max(1200, cfg.len));
     if (cfg.pos) {
       // 방 밖으로 끌려 나가지 않게 — 상판 · 의자 자리까지 방 안으로 밀어 넣는다(예전엔 거실 · 벽 너머로 나가 아일랜드가 사라져 보였다)
       const [px, pz] = inRoom(cfg.pos.x, cfg.pos.z, cfg.pos.rot, len);
       let info: IslandInfo = { cx: px, cz: pz, rot: cfg.pos.rot, len, frame: islandFrame(px, pz, cfg.pos.rot, len) };
-      for (const run of noAttach ? [] : runs) {
+      for (const run of runs) {
         const f0 = info.frame;
         if (Math.abs(dot(f0.dir, run.frame.n)) < 0.99) continue;
         for (const end of [0, 1] as const) {
-          const E = P(f0, end ? len : 0, BASE_D / 2);
+          // 붙는지는 사용자가 끌던 길이(grow 빼고)의 끝으로 본다 — 싱크 · 쿡탑이 들어가 길어진 만큼은 붙은 끝 반대쪽으로 늘어난다
+          const E = P(f0, end ? len - grow / 2 : grow / 2, BASE_D / 2);
           const rel: [number, number] = [E[0] - run.frame.o[0], E[1] - run.frame.o[1]];
           const u = dot(rel, run.frame.n), t = dot(rel, run.frame.dir);
           const away = (end === 0 ? 1 : -1) * dot(f0.dir, run.frame.n) > 0;
           // 붙임 — 끝이 장 앞면(u 600)에서 150 안쪽까지 다가왔을 때만. 예전엔 600 넘게 떨어져도 붙어 방 가운데에 놓을 수 없었다
           // 줄 끝(구석 · 옆 줄 장 자리)으로 700 까지 넘어 들어왔으면 붙일 수 있는 끝(300 안쪽)으로 당겨서 붙인다
           const tIn = Math.max(run.a + 300, Math.min(run.b - 300, t));
-          if (!away || u < BASE_D / 2 + 150 || u > BASE_D + 150 || Math.abs(tIn - t) > 700 || run.b - run.a < 600) continue;
+          // 장 속으로 들어온 끝(장과 겹침)도 붙임 — 예전엔 장 앞면에서 150 넘게 들어오면 안 붙고 장과 겹친 채 남았다
+          //   (사용자 2026-11-16 「아일랜드를 일반 밑장과 붙여서 연결할때는 코너장으로 바뀌고 붙어야해」)
+          if (!away || u < 0 || u > BASE_D + 150 || Math.abs(tIn - t) > 700 || run.b - run.a < 600) continue;
+          if (noAttach) {
+            // 붙이지 않고 따로 둘 때 — 끝이 장 앞면에 걸치지 않게 붙임 범위 바로 밖(장 앞 160)으로 뺀다. 예전엔 그 자리에 그대로 둬 장과 150 까지 겹쳤다
+            const out = BASE_D + 160 - u + grow / 2;
+            const [qx, qz] = inRoom(info.cx + run.frame.n[0] * out, info.cz + run.frame.n[1] * out, info.rot, len);
+            info = { cx: qx, cz: qz, rot: info.rot, len, frame: islandFrame(qx, qz, info.rot, len) };
+            break;
+          }
           // 끝을 장 앞면(600)에 딱 붙인다
-          const sh = BASE_D - u;
+          const sh = BASE_D - u + grow / 2;
           let cx = info.cx + run.frame.n[0] * sh + run.frame.dir[0] * (tIn - t), cz = info.cz + run.frame.n[1] * sh + run.frame.dir[1] * (tIn - t);
           // 상판에 맞춰 스냅 — 아일랜드 상판 옆면이 그 줄 상판 끝(벽 · 창 · 문 자리)에서 150 안쪽이면 끝에 딱 맞춘다
           {
@@ -392,7 +424,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
             const tt = [u0, COUNTER_D].map((uu) => { const q = P(fa, end ? len : 0, uu); return dot([q[0] - run.frame.o[0], q[1] - run.frame.o[1]], run.frame.dir); });
             const lo = Math.min(...tt), hi = Math.max(...tt);
             let dt = 0;
-            for (const [s0, s1] of subtract(run.a, run.b, blocks(d.openings, run.wall).base)) {
+            for (const [s0, s1] of subtract(run.a, run.b, blocks(d.openings, run.wall, d.room).base)) {
               if (Math.abs(lo - s0) < 150) dt = s0 - lo;
               else if (Math.abs(hi - s1) < 150) dt = s1 - hi;
             }
@@ -403,6 +435,26 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
           const tb = dot([back[0] - run.frame.o[0], back[1] - run.frame.o[1]], run.frame.dir);
           const cw = W('cornerL').includes(CORNER_W) ? CORNER_W : W('cornerL')[0] ?? CORNER_W;
           const frontToPlusT = dot(f.n, run.frame.dir) > 0;
+          // 줄 끝에 붙였으면(아일랜드 뒤로 그 줄에 장 하나(300)도 안 남음) 코너장은 아일랜드 쪽에 — 아일랜드가 벽까지 이어지고
+          //   벽 줄은 아일랜드 앞(깊이 600 + 꺾임판 50)에서 시작한다. 벽 줄이 코너장(1,100) 대신 650 만 줄어 좁은 주방에서도 싱크 · 쿡탑이 벽에 남는다
+          //   (사용자 2026-11-16 「아일랜드는 코너장이 배치안돼?」). 줄 가운데(T자) · 양면 아일랜드 · 벽 코너 끝 · 키큰장 줄은 지금처럼 벽 줄에 코너장
+          {
+            const tc = tb + (frontToPlusT ? BASE_D / 2 : -BASE_D / 2);
+            const seg = subtract(run.a, run.b, blocks(d.openings, run.wall, d.room).base).find(([s0, s1]) => tc >= s0 - 1 && tc <= s1 + 1);
+            const freeEnd = !!seg && (frontToPlusT ? !(near(seg[0], run.a) && (run.cornerStart || run.pantryStart)) : !(near(seg[1], run.b) && (run.cornerEnd || run.pantryEnd)));
+            const behind = seg ? (frontToPlusT ? tb - seg[0] : seg[1] - tb) : Infinity;
+            if (seg && freeEnd && !twoSided && !(d.tallOnly ?? []).includes(run.wall) && behind < 300) {
+              const back0 = 20 + cfg.over;   // 뒤 상판선 — 줄 끝에 딱 맞춘다
+              const dt2 = frontToPlusT ? seg[0] + back0 - tb : seg[1] - back0 - tb;
+              // 코너장(틀 1,100) + 끝 EP + 장 하나(300) 이상
+              const len2 = Math.max(cw + 100 + 20 + 300, lenRaw + BASE_D);
+              // 붙은 끝을 장 앞면(600)에서 벽(0)으로 — 가운데는 그 줄 법선 방향으로 (len2 − len)/2 − 600 만큼
+              const sh2 = (len2 - len) / 2 - BASE_D;
+              const cx2 = cx + run.frame.dir[0] * dt2 + run.frame.n[0] * sh2, cz2 = cz + run.frame.dir[1] * dt2 + run.frame.n[1] * sh2;
+              info = { cx: cx2, cz: cz2, rot: info.rot, len: len2, frame: islandFrame(cx2, cz2, info.rot, len2), attached: run.wall, attachedEnd: end, cornerIn: { wall: run.wall, tb: tb + dt2, plus: frontToPlusT, w: cw } };
+              break;
+            }
+          }
           // 앞(장 쪽) = 코너장(옆 줄 자리 = 아일랜드). T자로 줄 가운데 붙으면 뒤쪽도 — 양면은 반대 방향 코너장, FIX 면은 휠라 50(문이 FIX 판에 걸리지 않게)
           info = {
             cx, cz, rot: info.rot, len, frame: f, attached: run.wall, attachedEnd: end, corner: { wall: run.wall, t0: frontToPlusT ? tb : tb - cw - 100, w: cw },
@@ -478,11 +530,61 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
   let cafeLeft = tallKeys.includes('cafeTall');
   let glassDone = false;
 
+  const tallSet = new Set(d.tallOnly ?? []);
+  /** 키큰장 줄 — 막히지 않은 구간마다 [EP] (냉장고 EP) 키큰장… [EP]. 냉장고는 이 줄이 냉장고 줄이면 고른 끝 쪽 구간에 */
+  const tallRow = (run: Run, ri: number) => {
+    const bl = blocks(d.openings, run.wall, d.room);
+    const segs = subtract(run.a, run.b, [...bl.base, ...bl.upper]).filter(([s0, s1]) => s1 - s0 >= 320);
+    const wallAtStart = prevWall(run.wall) !== d.openWall || d.wing.b >= BASE_D, wallAtEnd = nextWall(run.wall) !== d.openWall || d.wing.a >= BASE_D;
+    const tallOpts = [...new Set([...W('tall'), ...W('tall2')])].filter((x) => x >= 300);
+    const builtin = d.fridgeKind === 'builtin' && !!mods('fridgeTall');
+    const fridgeSeq: { key: string; w: number }[] = builtin ? [{ key: 'fridgeTall', w: W('fridgeTall')[0] ?? 600 }] : [{ key: 'fridge', w: fridgeSpec(d).w }, { key: 'epTx', w: 20 }];
+    const fridgeW = fridgeSeq.reduce((x, y) => x + y.w, 0) + 40;
+    let fridgeSeg = -1;
+    if (ri === v.fridgeRun && !d.noFridge) {
+      const order = v.fridgeEnd === 'end' ? segs.map((_, i) => segs.length - 1 - i) : segs.map((_, i) => i);
+      fridgeSeg = order.find((i) => segs[i][1] - segs[i][0] >= fridgeW) ?? -1;
+      if (fridgeSeg < 0) warnings.push(`${wallName(d.openWall, run.wall)} 키큰장 줄에 냉장고 자리(${fridgeW}mm)가 없습니다`);
+    }
+    let talls = 0;
+    segs.forEach(([s0, s1], si) => {
+      const atS = near(s0, run.a) && run.a <= 1 && wallAtStart, atE = near(s1, run.b) && run.b >= run.L - 1 && wallAtEnd;
+      const head: { key: string; w: number }[] = atS ? [] : [{ key: 'epT', w: 20 }], tail: { key: string; w: number }[] = atE ? [] : [{ key: 'epT', w: 20 }];
+      const fr = si === fridgeSeg ? (v.fridgeEnd === 'end' ? fridgeSeq.slice().reverse() : fridgeSeq) : [];
+      const fixedW = [...head, ...tail, ...fr].reduce((x, y) => x + y.w, 0);
+      const ws = fillWidths(s1 - s0 - fixedW, tallOpts, []).map((w) => ({ key: W('tall2').includes(w) ? 'tall2' : 'tall', w }));
+      const seq = v.fridgeEnd === 'end' && fr.length ? [...head, ...ws, ...fr, ...tail] : [...head, ...fr, ...ws, ...tail];
+      if (!fr.length && !ws.length) return;
+      let cur = s0;
+      for (const s of seq) {
+        if (s.key === 'fridge') {
+          items.push({ key: 'fridge', level: 'tall', frame: run.frame, t: cur, w: s.w, wall: run.wall, tag: 'fridge' });
+          const fs = fridgeSpec(d), topH = Math.min(room.h, TALL_TOP) - fs.h - FRIDGE_GAP_TOP;
+          if (topH >= FRIDGE_TOP_MIN) items.push({ key: 'fridgeTop', level: 'wall', frame: run.frame, t: cur, w: s.w, wall: run.wall, ov: { STD_YN: 'true', NSTD_W: String(s.w), NSTD_H: String(topH) } });
+          fridgeP = P(run.frame, cur + s.w / 2, BASE_D / 2);
+        } else if (s.key === 'fridgeTall') {
+          items.push({ key: 'fridgeTall', level: 'tall', frame: run.frame, t: cur, w: s.w, wall: run.wall, tag: 'fridge' });
+          fridgeP = P(run.frame, cur + s.w / 2, BASE_D / 2);
+        } else if (s.key.startsWith('ep')) items.push(ep(s.key as 'epT' | 'epTx', run.frame, cur, run.wall));
+        else { items.push({ key: s.key, level: 'tall', frame: run.frame, t: cur, w: s.w, wall: run.wall }); storageMM += s.w * 3.5; talls++; }
+        cur += s.w;
+      }
+    });
+    reasons.push(`${wallName(d.openWall, run.wall)}은 냉장고 · 키큰장 줄${fridgeSeg >= 0 ? ' — 냉장고' : ''}${talls ? ` · 키큰장 ${talls}개` : ''}`);
+  };
+
   runs.forEach((run, ri) => {
-    const bl = blocks(d.openings, run.wall);
+    if (tallSet.has(run.wall)) { tallRow(run, ri); return; }
+    const bl = blocks(d.openings, run.wall, d.room);
     let a = run.a, b = run.b;
     // EP 가 필요 없는 맞닿는 점 — 벽 · 벽 코너 · 키큰장 묶음 · 코너장 · 후드
     const joinB: number[] = [], joinU: number[] = [];
+    // 줄 끝에 붙인 아일랜드(코너장이 아일랜드 쪽) — 이 줄 하부장은 아일랜드 앞면 + 꺾임판(50)에서 시작한다(벽 코너의 비운 쪽과 같은 규칙)
+    const cin = island?.cornerIn?.wall === run.wall ? island.cornerIn : null;
+    if (cin) {
+      if (cin.plus) a = Math.max(a, cin.tb + CORNER_D); else b = Math.min(b, cin.tb - CORNER_D);
+      joinB.push(cin.plus ? a : b);
+    }
     // 줄 시작은 앞 벽(prevWall), 끝은 다음 벽(nextWall)에 닿는다 — 그 벽이 트인 쪽이면 벽이 아니라 EP
     // 트인 벽의 시작 쪽 날개벽(a)은 그 앞 줄(prevWall(open))의 끝에, 끝 쪽 날개벽(b)은 다음 줄의 시작에 닿는다
     const wallAtStart = prevWall(run.wall) !== d.openWall || d.wing.b >= BASE_D, wallAtEnd = nextWall(run.wall) !== d.openWall || d.wing.a >= BASE_D;
@@ -500,6 +602,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
       const outerWall = useStart ? run.a <= 1 && wallAtStart : run.b >= run.L - 1 && wallAtEnd;
       // 아일랜드를 붙일 자리(코너장 + 100)도 피한다 — 예전엔 냉장고 묶음이 먼저 차지해 아일랜드가 붙지 못하고 따로 놓였다
       const isp = islandSpan(island, run.wall), islCut: [number, number][] = isp ? [[isp[0] - 20, isp[1] + 20]] : [];
+      if (cin) islCut.push(cin.plus ? [-1e6, a + BASE_D] : [b - BASE_D, 1e6]);   // 아일랜드 코너장 문 앞
       const blocked = (t0: number, t1: number) => [...bl.base, ...bl.upper, ...islCut].some(([c0, c1]) => c1 > t0 && c0 < t1);
       // 빌트인 냉장고장(원본 T콤비 600)은 키큰장과 같은 몸통이라 사이 EP 없이 잇고, 위 냉장고 윗장도 없다
       const builtin = d.fridgeKind === 'builtin' && !!mods('fridgeTall');
@@ -552,6 +655,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
       const cw = W('cafeTall')[0] ?? 900;
       const need = (ri === v.sinkRun ? 1200 : 0) + (ri === v.hobRun ? (ri === v.sinkRun ? 600 : 900) : 0);
       const ispC = islandSpan(island, run.wall), islCutC: [number, number][] = ispC ? [[ispC[0] - 20, ispC[1] + 20]] : [];
+      if (cin) islCutC.push(cin.plus ? [-1e6, a + BASE_D] : [b - BASE_D, 1e6]);
       const blockedC = (t0: number, t1: number) => [...bl.base, ...bl.upper, ...islCutC].some(([c0, c1]) => c1 > t0 && c0 < t1);
       for (const atStart of [false, true]) {
         const free = atStart ? run.cornerStart == null && !run.pantryStart && near(a, run.a) : run.cornerEnd == null && !run.pantryEnd && near(b, run.b);
@@ -618,8 +722,8 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
       if (x1 - x0 >= 300) segs.push([x0, x1]);
     }
     // 상판 — 코너장 쪽은 벽 끝까지, 코너를 비운 쪽(skip)은 코너를 맡은 줄 상판 앞선(COUNTER_D)에 딱 맞춘다(왼쪽 · 오른쪽 같은 규칙)
-    const ca = run.cornerStart === 'cab' ? run.a : run.cornerStart === 'skip' && !run.fridgeCornerStart && near(a, run.a) ? COUNTER_D : a;
-    const cb = run.cornerEnd === 'cab' ? run.b : run.cornerEnd === 'skip' && !run.fridgeCornerEnd && near(b, run.b) ? run.L - COUNTER_D : b;
+    const ca = cin?.plus && near(a, cin.tb + CORNER_D) ? cin.tb + COUNTER_D : run.cornerStart === 'cab' ? run.a : run.cornerStart === 'skip' && !run.fridgeCornerStart && near(a, run.a) ? COUNTER_D : a;
+    const cb = cin && !cin.plus && near(b, cin.tb - CORNER_D) ? cin.tb - COUNTER_D : run.cornerEnd === 'cab' ? run.b : run.cornerEnd === 'skip' && !run.fridgeCornerEnd && near(b, run.b) ? run.L - COUNTER_D : b;
     for (const [s0, s1] of subtract(ca, cb, bl.base)) {
       counters.push({ frame: run.frame, t0: s0, t1: s1, z0: 0, z1: COUNTER_D });
       counterMM += s1 - s0;
@@ -1071,6 +1175,13 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     const fx0 = c0, fx1 = c1, CG = CORNER_D - BASE_D;
     const bk0 = attEnd === 0 && island.corner2 ? CG : c0, bk1 = attEnd === 1 && island.corner2 ? len - CG : c1;
     if (island.corner) { if (attEnd === 0) c0 = CG; else c1 = len - CG; }
+    // 코너장이 아일랜드 쪽 — 벽에서부터 코너장(틀 = 폭 + 100). 왼쪽 끝(t 0)이면 L · 오른쪽 끝이면 R (벽 줄 코너와 같은 규칙)
+    if (island.cornerIn) {
+      const w = island.cornerIn.w;
+      if (attEnd === 0) { items.push({ key: 'cornerL', level: 'base', frame: f, t: 0, w }); c0 = w + 100; }
+      else { items.push({ key: 'cornerR', level: 'base', frame: f, t: len - w - 100, w }); c1 = len - w - 100; }
+      storageMM += w;
+    }
     let cur = c0, i = 0;
     const front = (to: number) => {
       for (const w of fillGap(to - cur, baseOpts, baseMax)) {
@@ -1160,12 +1271,14 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     }
     // 아일랜드엔 벽 끝이 없다 — 휠라 없이 장이 그 폭을 받는다(쿡탑 앞뒤 틈 · 끝맞춤에 남던 휠라)
     const imk = (w: number): Item => ({ key: 'bfill50', level: 'base', frame: f, t: 0, w, tag: 'island' });
-    for (const fr of twoSided ? [f, bf] : [f]) for (const g of runsOf((x) => x.frame === fr && x.level === 'base' && x.tag !== 'ep' && x.tag !== 'fix')) endFill(g, false, false, imk);
+    for (const fr of twoSided ? [f, bf] : [f]) for (const g of runsOf((x) => x.frame === fr && x.level === 'base' && x.tag !== 'ep' && x.tag !== 'fix' && !/^corner/.test(x.key))) endFill(g, false, false, imk);
     for (const x of items) if (x.frame === f && (x.tag === 'sink' || x.tag === 'hob')) { const q = P(f, x.t + x.w / 2, BASE_D / 2); if (x.tag === 'sink') sinkP = q; else hobP = q; }
     const z0 = twoSided ? -COUNTER_D : -(20 + cfg.over);
-    counters.push({ frame: f, t0: attEnd === 0 ? COUNTER_D - BASE_D : 0, t1: attEnd === 1 ? len - (COUNTER_D - BASE_D) : len, z0, z1: COUNTER_D, island: true });
+    const cGap = island.cornerIn ? 0 : COUNTER_D - BASE_D;   // 코너장이 아일랜드 쪽이면 상판이 벽까지
+    counters.push({ frame: f, t0: attEnd === 0 ? cGap : 0, t1: attEnd === 1 ? len - cGap : len, z0, z1: COUNTER_D, island: true });
     counterMM += len;
     if (island.corner) reasons.push(`아일랜드를 ${wallName(d.openWall, island.attached!)} 장에 붙임 — 붙인 자리에 코너장을 넣어 ㄱ자로 연결`);
+    if (island.cornerIn) reasons.push(`아일랜드를 ${wallName(d.openWall, island.attached!)} 장 줄 끝에 붙임 — 아일랜드 첫 장을 코너장으로, 벽까지 이어 ㄱ자로 연결`);
     const styleNote = islStyle === 'waterfall' ? ' · 양끝 통판 마감' : islStyle === 'table' ? ` · 끝에 연계형 식탁 ${ISLAND_TABLE.len}×${ISLAND_TABLE.w}` : islStyle === 'round' ? ` · 끝에 원형 식탁 Ø${ISLAND_TABLE.round}` : '';
     islandNote = (twoSided ? `아일랜드 ${len}mm — 양면 수납` : `아일랜드 ${len}mm — 뒤 FIX 도어${cfg.over >= 200 ? `, 상판 ${cfg.over}mm 내밀어 의자 자리` : ''}`) + styleNote;
     // 식탁이 붙는 끝(붙지 않은 끝) — 방 밖 검사에 식탁 자리까지
@@ -1235,7 +1348,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
   if (prep > 0) reasons.push(`싱크와 쿡탑 사이 조리대 ${Math.round(prep / 10) * 10}mm${prep >= 600 ? '' : ' (600 이상 권장)'}`);
   reasons.push(`하부 조리대 ${(counterMM / 1000).toFixed(1)}m · 수납 ${STYLE[d.style].label} 기준 ${metrics.수납}%`);
   if (islandNote) reasons.push(islandNote);
-  for (const o of d.openings) if (o.kind !== 'window' && o.kind !== 'door' && isKitchenWall(o.wall)) reasons.push(`${OPENING_INFO[o.kind].label} 입구를 비우고 배치`);
+  for (const o of d.openings) if (o.kind !== 'window' && o.kind !== 'door' && isKitchenWall(o.wall)) reasons.push(o.kind === 'bump' ? '돌출된 벽 앞은 비우고 배치' : o.kind === 'open' ? '트인 자리를 비우고 배치' : `${OPENING_INFO[o.kind].label} 입구를 비우고 배치`);
 
   const title = `${{ I: 'ㅡ자', L: 'ㄱ자', Lr: 'ㄱ자', U: 'ㄷ자', II: '11자', walls: '벽 선택' }[d.layout]} · ${v.walls.map((w) => wallName(d.openWall, w, true)).join('+')}${v.sinkAtWindow && sinkUnderWindow ? ' · 창가 싱크' : ''}`;
   return {
@@ -1263,7 +1376,7 @@ export function applyNonStandard(items: Item[], mods: (k: string) => ModuleDef |
 /* ───────── 벽 조합 후보 ───────── */
 function wallSets(d: Design): WallId[][] {
   const all: WallId[] = ([0, 1, 2, 3] as WallId[]).filter((w) => w !== d.openWall);
-  const freeLen = (w: WallId) => subtract(0, wallLength(d.room, w), blocks(d.openings, w).base).reduce((s, [a, b]) => s + b - a, 0);
+  const freeLen = (w: WallId) => subtract(0, wallLength(d.room, w), blocks(d.openings, w, d.room).base).reduce((s, [a, b]) => s + b - a, 0);
   // 정면 = 트인 쪽(거실)에 서서 마주 보는 벽 — ㅡ자는 정면, ㄱ자는 정면 + 왼쪽/오른쪽, ㄷ자는 정면 + 양옆, 11자는 양옆
   const v = viewWalls(d.openWall), F = v.front;
   switch (d.layout) {
@@ -1312,12 +1425,45 @@ export function autoPlan(d: Design, cat: KitchenCatalog, series: Series, max = 4
     if (!out.length && d.fix && Object.keys(d.fix).length) out = collect(d, cat, series, false, false);
     for (const c of out) c.reasons.unshift('코너 팬트리장 — 놓을 수 있는 코너가 없어 뺐습니다(두 벽 모두 코너에서 1020 이 비어 있어야 함)');
   }
+  // 끌어다 붙인 아일랜드 때문에 배치가 사라지면 — 붙이면 그 줄에 코너장(1,100)이 들어가 싱크 · 쿡탑 놓을 자리가 없는 좁은 주방.
+  //   붙이지 않고 장 앞에 따로 두고 알린다(사용자 2026-11-16 「아일랜드를 붙여서 ㄷ자 형태를 만들려고했더니 오류가 났어」 — 배치안이 0개가 돼 화면이 비었다)
+  if (!out.length && d.island && d.islandCfg.pos) {
+    // 붙이면 그 줄 장이 코너장으로 바뀌며 붙어야 한다(사용자 2026-11-16 「아일랜드를 일반 밑장과 붙여서 연결할때는 코너장으로 바뀌고 붙어야해」)
+    //   — 벽 줄에 자리가 없어진 싱크(안 되면 쿡탑)를 아일랜드로 옮겨서 붙인다. 옮긴 다른 자리(fix)와 안 맞으면 그 자리는 자동으로
+    //   순서 — ① 장 줄을 따라 가까운 자리로 밀어서 ② 싱크를 아일랜드로 ③ 쿡탑을 아일랜드로(②③ 은 옮긴 다른 자리를 지키며)
+    //   ④ ⑤ 그래도 안 되면 옮긴 다른 자리를 풀고 싱크 · 쿡탑 순서로. 뒤로 갈수록 사용자가 놓은 것에서 멀어진다
+    //   미는 거리는 먼저 300 까지만 — 멀리(900) 밀면 놓은 자리의 모양(ㄷ자 끝 · 가운데)이 달라져서, 싱크 · 쿡탑을 옮기는 것보다 뒤에 둔다
+    const pos = d.islandCfg.pos, n = ROT_N[pos.rot] ?? ROT_N[0];
+    const at = { wall: 0 as WallId, c: 800, island: true };
+    const NAME = { sink: '싱크를', hob: '쿡탑을' } as const;
+    const others = (key: 'sink' | 'hob') => Object.keys(d.fix ?? {}).some((k) => k !== key);
+    search: for (const far of [false, true]) for (const [key, keep] of [[null, true], ['sink', true], ['hob', true], ['sink', false], ['hob', false]] as const) {
+      if (key && (d.fix?.[key]?.island || (!keep && !others(key)))) continue;
+      for (const dl of far ? [450, -450, 600, -600, 750, -750, 900, -900] : [0, 150, -150, 300, -300]) {
+        if (!key && !dl) continue;   // 그대로는 위에서 이미 해 봤다
+        const dm = dl ? { ...d, islandCfg: { ...d.islandCfg, pos: { ...pos, x: pos.x + n[0] * dl, z: pos.z + n[1] * dl } } } : d;
+        {
+          const fix = !key ? d.fix : keep ? { ...(d.fix ?? {}), [key]: at } : { [key]: at };
+          const got = collect({ ...dm, fix }, cat, series, true).filter((c) => c.island?.attached != null && (!key || c.items.some((x) => x.tag === key && x.wall == null)));
+          if (!got.length) continue;
+          const why = [dl ? `아일랜드를 장 줄 따라 ${Math.abs(dl)}mm 옮겨` : '', key ? `${NAME[key]} 아일랜드로 옮겨` : ''].filter(Boolean).join(' · ');
+          for (const c of got) c.warnings.unshift(`아일랜드를 붙인 줄의 장이 코너장(1,100)으로 바뀌어 벽 줄에 싱크 · 쿡탑 · 냉장고 자리가 모자랍니다 — ${why} 붙였습니다`);
+          out = got; break search;
+        }
+      }
+    }
+  }
+  if (!out.length && d.island && d.islandCfg.pos) {
+    out = collect(d, cat, series, true, undefined, true);
+    if (!out.length && d.fix && Object.keys(d.fix).length) out = collect(d, cat, series, false, undefined, true);
+    for (const c of out) c.warnings.unshift('아일랜드를 장에 붙이면 코너장(1,100)이 들어가 싱크 · 쿡탑 놓을 자리가 없어 붙이지 않고 따로 두었습니다 — 벽 줄이나 아일랜드를 늘려 보세요');
+  }
   // 냉장고장 자리를 골랐으면 그 벽에 냉장고가 선 안만 — 점수가 낮다고 빠지면 고른 자리가 무시된 것처럼 보인다
   const fa = d.fridgeAt, honor = fa ? out.filter((c) => c.items.some((x) => x.tag === 'fridge' && x.wall === fa.wall)) : [];
   if (honor.length) out = honor;
   return pickTop(out, max);
 }
-function collect(d: Design, cat: KitchenCatalog, series: Series, useFix: boolean, pantryOn = !!d.cornerPantry): Candidate[] {
+function collect(d: Design, cat: KitchenCatalog, series: Series, useFix: boolean, pantryOn = !!d.cornerPantry, noAttach = false): Candidate[] {
   const out: Candidate[] = [];
   const fx = useFix ? d.fix ?? {} : {};
   // 코너 팬트리장 — 체크(cornerPantry)한 대로만. 수납 많이를 고르면 체크가 켜진다(사용자 2026-11-05). 원본은 유로 계열에만 있다
@@ -1326,17 +1472,21 @@ function collect(d: Design, cat: KitchenCatalog, series: Series, useFix: boolean
   for (const walls of wallSets(d)) {
     const n = walls.length;
     const sinkI = !!fx.sink?.island;
+    const tallI = walls.map((w, i) => ((d.tallOnly ?? []).includes(w) ? i : -1)).filter((i) => i >= 0);
+    if (tallI.length >= n) continue;   // 키큰장 줄만 있으면 싱크 · 쿡탑을 둘 곳이 없다
     for (const sinkRun of sinkI ? [-1] : [...Array(n).keys()]) {
       if (!sinkI && fx.sink && walls[sinkRun] !== fx.sink.wall) continue;
+      if (tallI.includes(sinkRun)) continue;
       const hobRuns = fx.hob?.island ? [-1] : fx.hob ? walls.map((w, i) => (w === fx.hob!.wall ? i : -1)).filter((i) => i >= 0) : n === 1 ? [0] : sinkI ? [...Array(n).keys()] : [...new Set([sinkRun, (sinkRun + 1) % n])];
       for (const hobRun of hobRuns) {
+        if (tallI.includes(hobRun)) continue;
         // 냉장고장 자리를 골랐으면 그 벽 · 그 끝만 (그 벽이 이 조합에 없으면 자동)
         const fa = useFix && d.fridgeAt && walls.includes(d.fridgeAt.wall) ? d.fridgeAt : null;
-        for (const fridgeRun of fa ? [walls.indexOf(fa.wall)] : [...new Set([0, n - 1])]) {
+        for (const fridgeRun of fa ? [walls.indexOf(fa.wall)] : tallI.length ? tallI : [...new Set([0, n - 1])]) {
           for (const fridgeEnd of fa ? [fa.end] : (['start', 'end'] as const)) {
             for (const sinkAtWindow of fx.sink ? [false] : [true, false]) {
               for (const flip of [false, true]) for (const pantry of pantryOpts) {
-                const c = planOne(d, cat, series, { walls, sinkRun, hobRun, fridgeRun, fridgeEnd, sinkAtWindow, flip, pantry }, useFix);
+                const c = planOne(d, cat, series, { walls, sinkRun, hobRun, fridgeRun, fridgeEnd, sinkAtWindow, flip, pantry }, useFix, noAttach);
                 if (c && c.items.some((x) => x.tag === 'hob') && (!pantry || c.items.some((x) => x.key === 'pantryCorner'))) out.push(c);
               }
             }

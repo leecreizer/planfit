@@ -12,7 +12,7 @@ export type Spot = { p: number[]; d: number[]; cosO: number; cosI: number; rgb: 
 export type Win = { c: number[]; u: number[]; v: number[]; n: number[]; rgb: number[] };   // c = 창 면 가운데(바깥쪽), u·v = 반 너비 벡터, n = 방 안쪽
 export type LightIn = { sunDir: number[]; sunRgb: number[]; spots: Spot[]; wins: Win[] };
 type Job = {
-  id: string; key: string; occ?: Float32Array; uv?: Float32Array; alb?: Float32Array; nShell: number;
+  id: string; key: string; occ?: Float32Array; uv?: Float32Array; alb?: Float32Array; nShell: number; nWall?: number;
   mode: 'direct' | 'bounce'; samples: Float32Array; light: LightIn; rays: number;
   src?: Float32Array; W?: number; H?: number; avg?: number[]; tix?: Int32Array;
 };
@@ -71,7 +71,7 @@ ctx.onmessage = e => {
       for (let k = 0; k < 8; k++) {
         hemi(i, Math.floor((k + 0.5) * j.rays / 8)); ray.origin.copy(o); ray.direction.copy(d);
         const h = bvh.raycastFirst(ray, THREE.DoubleSide, 0, 0.25);
-        if (h && h.face && h.face.normal.dot(d) > 0 && Math.floor(h.face.a / 3) < j.nShell) back++;   // 공간 면(벽·바닥) 뒤쪽만 — 가구 판은 한쪽 면뿐이라 뒤를 맞아도 벽 속이 아니다(책상 뒤 벽이 밝게 메워졌다)
+        if (h && h.face && h.face.normal.dot(d) > 0 && Math.floor(h.face.a / 3) < (j.nWall ?? j.nShell)) back++;   // 공간 면(벽·바닥) 뒤쪽만 — 가구 판은 한쪽 면뿐이라 뒤를 맞아도 벽 속이 아니다(책상 뒤 벽이 밝게 메워졌다)
         // 가구에 바짝 덮인 표본 — 대부분 방향이 2cm 안에서 막힌다(상부 서라운딩 윗면이 천장에 닿은 자리 · 장 뒤판이 붙은 벽).
         // 새까맣게 구워져 보간으로 앞 천장에 굵은 그늘 띠가 번졌다(사용자 「천장과 서라운딩 사이 두꺼운 그림자」) → 묻힌 표본으로 보고 이웃 값으로 메운다
         if (h && h.distance < 0.02) cover++;

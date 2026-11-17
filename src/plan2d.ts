@@ -472,8 +472,14 @@ export class PlanView {
       el('polygon', { points: q.map((p) => p.join(',')).join(' '), class: 'p-oppad' }, g);
     }
     const a = P(o.t, 0), b = P(o.t + o.w, 0);
-    el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: 'p-gap' }, g);
-    el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: `p-opline p-${o.kind}` }, g);
+    if (o.kind === 'bump') {
+      // 돌출 — 벽처럼 채운 덩어리
+      const q = [P(o.t, 0), P(o.t + o.w, 0), P(o.t + o.w, o.into ?? 0), P(o.t, o.into ?? 0)];
+      el('polygon', { points: q.map((p) => p.join(',')).join(' '), class: 'p-bump' }, g);
+    } else {
+      el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: 'p-gap' }, g);
+      el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: `p-opline p-${o.kind}` }, g);
+    }
     if (o.kind === 'door') {
       const h = P(o.t, 0), e = P(o.t, -o.w), tip = P(o.t + o.w, 0);
       el('path', { d: `M${h[0]},${h[1]} L${e[0]},${e[1]} A${o.w},${o.w} 0 0 ${1} ${tip[0]},${tip[1]}`, class: 'p-swing' }, g);

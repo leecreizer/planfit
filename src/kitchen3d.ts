@@ -559,6 +559,17 @@ export async function buildKitchen(c: Candidate, d: Design, cat: KitchenCatalog,
   const isl = c.island, attT = isl && isl.attachedEnd != null ? (isl.attachedEnd === 0 ? 0 : isl.len) : null;
   const CH_EXT = 600 - 558, PL_EXT = 600 - (PLINTH_Z + SKIRT_T);   // 옆 줄 장 앞면(600)에서 찬넬 홈 · 걸레받이 면까지
   for (const { item, obj } of out) {
+    // 키큰장 — 도어 사이 틈(하부장 찬넬과 같은 높이 846 ~ 882)에 같은 찬넬. 원본엔 홈만 있어 검은 줄로 비어 보였다
+    //   (사용자 2026-11-17 「키큰장에 찬넬이 빠져있어」). 냉장고는 제 손잡이 홈이 따로 있다
+    if (item.level === 'tall' && item.tag !== 'ep' && item.tag !== 'fridge' && item.w >= 5) {
+      for (const [g0, g1] of (obj.userData.gaps as [number, number][] | undefined) ?? []) {
+        const gh = g1 - g0;
+        obj.add(box(item.w, gh, 3, chanIn, item.w / 2, g0 + gh / 2, 558));
+        obj.add(box(item.w, 5, 38, chan, item.w / 2, g0 + 2.5, 575));
+        obj.add(box(item.w, 3, 22, chan, item.w / 2, g1 - 1.5, 568));
+      }
+      continue;
+    }
     // 하부장 · 휠라 전부 (EP · FIX 제외)
     if (item.level !== 'base' || item.tag === 'ep' || item.tag === 'fix' || item.w < 5) continue;
     const ch = cBottom - doorTop;

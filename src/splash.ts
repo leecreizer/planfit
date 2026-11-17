@@ -12,7 +12,7 @@ export interface SplashSeg { s: Splash; wall: WallId | undefined; cfg: SplashCfg
 
 /** 창 · 개구부 구멍(몰딩 포함) 아래 · 위 — 창은 창턱 몰딩부터, 바닥에서 시작하는 개구부는 바닥부터 */
 const holeBot = (o: Opening) => (o.kind === 'window' ? o.sill - CASING : -Infinity);
-const holeTop = (o: Opening) => (o.kind === 'window' ? o.sill + o.h : o.h) + CASING;
+const holeTop = (o: Opening) => (o.kind === 'bump' ? Infinity : (o.kind === 'window' ? o.sill + o.h : o.h) + CASING);
 
 /** 상부장 몸통 아랫선 — 벽 마감이 여기까지 올라간다(도어는 14 더 내려와 마감 끝을 가린다). 창 위 낮은 상부장(NSTD_H) · 냉장고 윗장은 제 높이 */
 const upperBottom = (it: Pick<Item, 'key' | 'ov'>, upTop: number) => upTop - (Number(it.ov?.NSTD_H) || (it.key === 'fridgeTop' ? 315 : 720));
@@ -66,8 +66,12 @@ export function splashLayout(c: Candidate, d: Design): SplashSeg[] {
       const sp = onWall(k.frame, k.t0, k.t1, Math.min(k.z0, k.z1), Math.max(k.z0, k.z1));
       if (sp) ctr.push({ t0: sp[0], t1: sp[1] });
     }
-    const ops = d.openings.filter((o) => o.wall === wall);
+    const ops = d.openings.filter((o) => o.wall === wall && o.kind !== 'bump');
+    // 돌출 — 이 벽 것이든 구석에서 이 벽에 닿은 이웃 벽 것이든, 덮는 구간은 바닥부터 천장까지 비운다
+    const bumps: [number, number][] = [];
+    for (const o of d.openings) if (o.kind === 'bump' && o.wall < 4) { const sp = onWall(wallFrame(d.room, o.wall as WallId) as Frame, o.t, o.t + o.w, 0, o.into ?? 0); if (sp) bumps.push(sp); }
     const cuts: number[] = [r0, r1];
+    for (const [b0, b1] of bumps) cuts.push(b0, b1);
     for (const x of its) cuts.push(x.t, x.t + x.w);
     for (const k of ctr) cuts.push(k.t0, k.t1);
     for (const o of ops) cuts.push(o.t - CASING, o.t + o.w + CASING);
@@ -78,6 +82,7 @@ export function splashLayout(c: Candidate, d: Design): SplashSeg[] {
       if (x1 - x0 < 1) continue;
       const on = (lv: Item['level']) => its.filter((x) => x.level === lv && x.t < mid && x.t + x.w > mid);
       if (on('tall').length) continue;   // 키큰장 · 냉장고 뒤
+      if (bumps.some(([b0, b1]) => b0 < mid && b1 > mid)) continue;   // 돌출 뒤
       const based = on('base').length > 0 || ctr.some((k) => k.t0 < mid && k.t1 > mid), ups = on('wall');
       const ya = cfg.y ?? (based ? COUNTER_TOP : 0);
       const yb = cfg.h != null ? y0 + cfg.h : ups.length ? Math.min(...ups.map((x) => upperBottom(x, upTop))) : d.room.h;

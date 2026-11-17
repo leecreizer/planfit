@@ -7,25 +7,27 @@ import { loadEnv } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 type Provider = 'claude' | 'gemini' | 'gpt';
-interface Ask { provider: Provider; model: string; system: string; user: string }
+/** images — 그림(base64, 평면도 읽기). 사용자 2026-11-16 평면도 불러오기 */
+interface Ask { provider: Provider; model: string; system: string; user: string; images?: { mime: string; data: string }[] }
 
 const send = (res: ServerResponse, code: number, body: unknown) => {
   res.statusCode = code; res.setHeader('content-type', 'application/json; charset=utf-8'); res.end(JSON.stringify(body));
 };
 const readBody = (req: IncomingMessage) => new Promise<string>((ok, bad) => {
   let s = ''; req.setEncoding('utf8');
-  req.on('data', (c) => { s += c; if (s.length > 1_000_000) bad(new Error('요청이 너무 큽니다')); });
+  req.on('data', (c) => { s += c; if (s.length > 12_000_000) bad(new Error('요청이 너무 큽니다')); });
   req.on('end', () => ok(s)); req.on('error', bad);
 });
 const fail = async (r: Response) => { const t = await r.text(); throw new Error(`${r.status} ${t.slice(0, 300)}`); };
 
 async function call(a: Ask, key: string): Promise<string> {
-  const signal = AbortSignal.timeout(90_000);
+  const signal = AbortSignal.timeout(180_000);
+  const imgs = a.images ?? [];
   if (a.provider === 'claude') {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST', signal,
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: a.model, max_tokens: 4000, system: a.system, messages: [{ role: 'user', content: a.user }] }),
+      body: JSON.stringify({ model: a.model, max_tokens: 8000, system: a.system, messages: [{ role: 'user', content: imgs.length ? [...imgs.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })), { type: 'text', text: a.user }] : a.user }] }),
     });
     if (!r.ok) await fail(r);
     const j = await r.json() as { content?: { type: string; text?: string }[] };
@@ -37,7 +39,7 @@ async function call(a: Ask, key: string): Promise<string> {
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: a.system }] },
-        contents: [{ role: 'user', parts: [{ text: a.user }] }],
+        contents: [{ role: 'user', parts: [...imgs.map((i) => ({ inline_data: { mime_type: i.mime, data: i.data } })), { text: a.user }] }],
         generationConfig: { responseMimeType: 'application/json' },
       }),
     });
@@ -48,7 +50,7 @@ async function call(a: Ask, key: string): Promise<string> {
   const r = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST', signal,
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: a.model, messages: [{ role: 'system', content: a.system }, { role: 'user', content: a.user }], response_format: { type: 'json_object' } }),
+    body: JSON.stringify({ model: a.model, messages: [{ role: 'system', content: a.system }, { role: 'user', content: imgs.length ? [{ type: 'text', text: a.user }, ...imgs.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.data}` } }))] : a.user }], response_format: { type: 'json_object' } }),
   });
   if (!r.ok) await fail(r);
   const j = await r.json() as { choices?: { message?: { content?: string } }[] };
