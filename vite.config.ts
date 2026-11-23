@@ -1,11 +1,14 @@
 import { defineConfig } from 'vite';
 import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { aiProxy } from './server/aiProxy';
 import { devLog } from './server/devLog';
 // node_modules 는 다른 프로젝트 설치본을 연결(junction)해 쓸 수 있다 — 실제 위치도 읽기 허용. three 0.186 · vite 6
 export default defineConfig(({ mode }) => ({
   base: './',
-  server: { port: 5220, strictPort: true, host: '127.0.0.1', fs: { allow: ['.', realpathSync('node_modules')] } },
+  // 도면 읽기 프로젝트(옆 폴더 floorplan)의 집 3D 를 그대로 가져다 쓴다 — 고치는 곳은 그쪽 하나(사본 안 만듦)
+  resolve: { alias: { '@floorplan': resolve(__dirname, '../floorplan/src') }, dedupe: ['three'] },   // three 는 한 벌만(두 벌이면 add 가 「THREE.Object3D 아님」)
+  server: { port: 5220, strictPort: true, host: '127.0.0.1', fs: { allow: ['.', '../floorplan/src', realpathSync('node_modules')] } },
   build: { target: 'es2022' },
   // 의존성 캐시는 이 프로젝트 안에 — node_modules 를 다른 프로젝트와 같이 쓰므로 기본 위치면 서로 덮는다
   cacheDir: '.vite-cache',

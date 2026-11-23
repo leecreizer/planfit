@@ -5,7 +5,7 @@ import { textureOwn } from './cabinet3d';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CEILING_LAMPS } from './scene';
 import { disposeTree, shared } from './dispose';
-import { CASING, OPENING_INFO, isKitchenWall, livingOf, livingWindow, nextWall, prevWall, wallFrame, wallLength, type AnyWall, type Design, type LivingWallId, type Opening, type WallId, type WallSpace } from './plan';
+import { CASING, OPENING_INFO, floorCells, isKitchenWall, livingOf, livingWindow, nextWall, prevWall, wallFrame, wallLength, type AnyWall, type Design, type LivingWallId, type Opening, type WallId, type WallSpace } from './plan';
 
 export const WALL_T = 150;
 /** 방 바로 아래 평면들(같은 이름 묶음)을 한 메시로 합친다 — 이음매 없이. size(m) 를 주면 UV = 월드 x · z ÷ 무늬 크기 */
@@ -102,15 +102,23 @@ export function buildRoom(d: Design, surf: { floor?: Surf; wallOf?: (space: Wall
   const fm = new THREE.MeshStandardMaterial({ color: '#cdb89b', roughness: 0.55 });
   // 무늬는 실제 위치(m) 기준 UV 로(joinPlanes) — 부엌 · 거실 바닥이 한 무늬로 이어진다
   if (surf.floor) { const t = textureOwn(base + surf.floor.map); t.repeat.set(1, 1); fm.map = t; fm.color.set('#ffffff'); }
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(r.w * S, r.d * S), fm);
-  floor.rotation.x = -Math.PI / 2; floor.position.set(r.w * S / 2, 0, r.d * S / 2); floor.receiveShadow = true;
-  floor.name = 'floor';
-  group.add(floor);
+  // 집 모드(도면에서 가져온 집)는 부엌 바닥 · 천장 · 벽을 집 3D(houseScene)가 도면 그대로 그린다 — 엔진 상자를 따로 세우면
+  //   예전 부엌 공간이 남아 보였다(사용자 2026-11-18 「왜 계속 기존 부엌공간인 벽과 천장 바닥이 남아있는거지?」). 엔진은 장만 놓는다
+  const cells = d.house ? [] : floorCells(d);
+  for (const q of cells) {
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry((q.x1 - q.x0) * S, (q.z1 - q.z0) * S), fm);
+    floor.rotation.x = -Math.PI / 2; floor.position.set((q.x0 + q.x1) * S / 2, 0, (q.z0 + q.z1) * S / 2); floor.receiveShadow = true;
+    floor.name = 'floor';
+    group.add(floor);
+  }
   // 천장 — 양면 + 그림자 드리움(위에서 오는 햇빛이 뚫고 들어오지 않게). 위에서 내려다볼 땐 화면에만 안 보이게(scene frame)
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(r.w * S, r.d * S), ceilMat());
-  ceil.rotation.x = Math.PI / 2; ceil.position.set(r.w * S / 2, r.h * S, r.d * S / 2);
-  ceil.name = 'ceiling'; ceil.castShadow = ceil.receiveShadow = true;
-  group.add(ceil);
+  const cm = ceilMat();
+  for (const q of cells) {
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry((q.x1 - q.x0) * S, (q.z1 - q.z0) * S), cm);
+    ceil.rotation.x = Math.PI / 2; ceil.position.set((q.x0 + q.x1) * S / 2, r.h * S, (q.z0 + q.z1) * S / 2);
+    ceil.name = 'ceiling'; ceil.castShadow = ceil.receiveShadow = true;
+    group.add(ceil);
+  }
 
   const wm = new THREE.MeshStandardMaterial({ color: '#f1eee8', roughness: 0.92 });
   // 벽지 — 벽마다 → 공간별 → 전체. 반복은 벽 길이 · 높이(mm)로
@@ -152,7 +160,8 @@ export function buildRoom(d: Design, surf: { floor?: Surf; wallOf?: (space: Wall
     group.add(g);
     return g;
   };
-  if (d.openWall != null) {
+  // 집 모드(도면에서 가져온 집)는 거실 · 날개벽을 집 3D(houseScene)가 그린다
+  if (d.openWall != null && !d.house) {
     // T자 — 거실은 부엌보다 양옆으로 어깨(d.living a · b)만큼 넓은 직사각형. 거실 벽(두께 WALL_T)이 부엌 트인 벽 자리에 서고 가운데가 뚫림
     // 트인 벽 프레임 기준: t = 벽 따라, u = 부엌 안쪽(+). 벽 두께 = u ∈ [-WALL_T, 0], 거실 안 = u < -WALL_T
     const lvs = livingOf(d);
@@ -198,8 +207,12 @@ export function buildRoom(d: Design, surf: { floor?: Surf; wallOf?: (space: Wall
     mesh.receiveShadow = true; mesh.castShadow = true;
     mesh.userData.wallId = w; mesh.name = `wall-k${w}`;
     g.add(mesh);
-    g.add(...skirtingOf(d, w, skirting));
-    for (const o of d.openings.filter((x) => x.wall === w)) { const og = openingObj(d, o, trim, pick, roomWall); ops.set(o.id, og); g.add(og); }
+    // 집 모드 — 벽 · 걸레받이 · 문 · 창은 집 3D 것(벽 묶음은 벽 고르기 · 시점 판단에 쓰므로 남기고 판만 숨김)
+    if (d.house) mesh.visible = false;
+    else {
+      g.add(...skirtingOf(d, w, skirting));
+      for (const o of d.openings.filter((x) => x.wall === w)) { const og = openingObj(d, o, trim, pick, roomWall); ops.set(o.id, og); g.add(og); }
+    }
     wallGroups.set(w, g);
     group.add(g);
     const f = wallFrame(r, w);
@@ -228,10 +241,20 @@ function wallGeo(d: Design, w: WallId): THREE.ExtrudeGeometry {
   const shoulderAtStart = prevWall(w) === d.openWall && lvs.b >= WALL_T;   // 이 벽 시작 = 트인 벽 끝(b 쪽) — 어깨가 벽 두께 이상이면 모서리를 덮는다
   const shoulderAtEnd = nextWall(w) === d.openWall && lvs.a >= WALL_T;     // 이 벽 끝 = 트인 벽 시작(a 쪽)
   const xs0 = shoulderAtStart ? 0 : -WALL_T, xs1 = shoulderAtEnd ? L : L + WALL_T;
-  const shape = new THREE.Shape();
-  shape.moveTo(xs0, 0); shape.lineTo(xs1, 0); shape.lineTo(xs1, r.h); shape.lineTo(xs0, r.h); shape.closePath();
-  for (const o of d.openings) if (o.wall === w && o.kind !== 'bump') shape.holes.push(holePath(o));
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: WALL_T, bevelEnabled: false });
+  // 집 모드 — 천장까지 트인 자리(벽 없는 트임 · 돌출 = 벽 너머 다른 방이 들어온 자리)는 구멍이 아니라 벽을 끊는다.
+  //   구멍은 벽 테두리에 닿을 수 없어 위에 얇은 띠가 남았다(위에서 보면 벽 윗면 줄 — 도면엔 벽이 없다)
+  const full = d.house ? d.openings.filter((o) => o.wall === w && (o.kind === 'bump' || (o.sill <= 0 && o.sill + o.h >= r.h - 1))).map((o) => [o.t, o.t + o.w] as [number, number]).sort((p, q) => p[0] - q[0]) : [];
+  const segs: [number, number][] = [];
+  let cur = xs0;
+  for (const [c0, c1] of full) { if (c0 - cur > 1) segs.push([cur, c0]); cur = Math.max(cur, c1); }
+  if (xs1 - cur > 1) segs.push([cur, xs1]);
+  const shapes = segs.map(([x0, x1]) => {
+    const shape = new THREE.Shape();
+    shape.moveTo(x0, 0); shape.lineTo(x1, 0); shape.lineTo(x1, r.h); shape.lineTo(x0, r.h); shape.closePath();
+    for (const o of d.openings) if (o.wall === w && o.kind !== 'bump' && o.t >= x0 - 1 && o.t + o.w <= x1 + 1 && !full.some(([c0, c1]) => c0 === o.t && c1 === o.t + o.w)) shape.holes.push(holePath(o));
+    return shape;
+  });
+  const geo = new THREE.ExtrudeGeometry(shapes, { depth: WALL_T, bevelEnabled: false });
   geo.translate(0, 0, -WALL_T);
   // 벽지 UV = mm 로 (바깥 면 포함 — 반복은 재질 repeat 대신 직접)
   const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
@@ -315,6 +338,8 @@ function openingObj(d: Design, o: Opening, trim: THREE.Material, pick: THREE.Obj
   const c = o.t + o.w / 2;
   const th = 15;
   // 돌출 — 벽 재질 덩어리(천장까지)를 방 안쪽으로. 벽에 구멍은 없다
+  if (o.kind === 'bump' && d.house) return g;   // 집 모드 — 그 자리는 집 3D 의 방
+  if (d.house && o.kind === 'open' && o.sill <= 0 && o.sill + o.h >= d.room.h - 1) return g;   // 집 모드 천장까지 트임 — 벽이 없으니 마감 띠도 없다
   if (o.kind === 'bump') {
     const u = o.into ?? 400, m = box(o.w, d.room.h, u, mat('bumpWall', () => new THREE.MeshStandardMaterial({ color: '#f1eee8', roughness: 0.92 })), c, d.room.h / 2, u / 2);
     m.castShadow = m.receiveShadow = true; pick.push(m);

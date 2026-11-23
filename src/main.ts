@@ -1,5 +1,16 @@
 // 부엌 셀프 설계 — 단계 패널 · 자동 배치 · 3D · 평면도를 잇는다
 import { devact, devlog, recentActs } from './devlog';   // 개발 서버 기록(오류 · 3D 상태) — 다른 모듈보다 먼저
+import { houseAround } from './houseScene';
+import { HouseEditView } from './houseEditor';
+import { readPlanFile, startPlanRead } from './planUpload';
+import { mergeMarks, readBathsImage, readKitchenImage, readShaftsImage } from './houseRead';
+import { playBuild3d, previewBuild3d, type BuildStage } from './buildAnim';
+import { disposeTree } from './dispose';
+import { guessHouseImage } from './houseGuess';
+import { houseDevices } from './houseDevices';
+import { houseLampFx } from './houseLights';
+import { kitchenOf, kitchenRoomOf, kitchenHouse } from './houseKitchen';
+import type { HouseInfo } from './house';
 import { applyNonStandard, autoPlan, upperBottomOf, FRIDGE_SPEC, fridgeSpec, STYLE_LABEL, widthsOf, wallBlocks, BASE_D, WALL_D, CORNER_D, COUNTER_D, type Candidate, type Frame, type Item } from './autoplan';
 import { buildKitchen, buildSplashes, setDoors, type KitchenObj } from './kitchen3d';
 import { splashLayout } from './splash';
@@ -12,8 +23,8 @@ import { PlanView } from './plan2d';
 import { INLET_INFO, MEP_ASSUME, SYS_COLOR, SYS_LABEL, SYS_LIST, mepAim, mepOf, snapFloor, snapWall, type Sys, type V3, type WallSeg } from './mep';
 import { buildMep3d } from './mep3d';
 import {
-  FIX_LABEL, FRIDGE_COLORS, ISLAND_LIMITS, ISLAND_STYLES, SPLASH_DEFAULT, LIVING_LIMITS, OPENING_INFO, WALL_NAMES, livingOf, nextWall, prevWall, viewWalls, wallName, clampOpening, nearestWall, wallFrame, loadDesign, anyWallName, isKitchenWall, nearestAnyWall, wallLine, wallRun, wallPoint, newId, type AnyWall, type InletKey, newOpening, saveDesign as storeDesign, wallLength, wallpaperOf,
-  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, type LampPos,
+  FIX_LABEL, FRIDGE_COLORS, ISLAND_LIMITS, ISLAND_STYLES, SPLASH_DEFAULT, LIVING_LIMITS, OPENING_INFO, livingOf, nextWall, prevWall, viewWalls, wallName, clampOpening, nearestWall, wallFrame, loadDesign, anyWallName, isKitchenWall, nearestAnyWall, wallLine, wallRun, wallPoint, newId, type AnyWall, type InletKey, newOpening, saveDesign as storeDesign, wallLength, wallpaperOf,
+  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, houseSurfDefaults, HOUSE_TILE_FLOOR_ID, HOUSE_TILE_WALL_ID, type LampPos,
   type Clearance, type Design, type FixKey, type LayoutKind, type Opening, type OpeningKind, type StyleKind, type WallId, type WallSpace, type IslandStyle, type SplashCfg,
 } from './plan';
 import { buildRoom, liveOpening } from './room3d';
@@ -33,6 +44,12 @@ const BASE = import.meta.env.BASE_URL + 'kjl/';
 
 const cat: KitchenCatalog = await loadCatalog();
 const d: Design = loadDesign();
+// 집 설비 자리(houseMep)는 도면을 불러올 때만 잡혀 저장돼, 자리 규칙을 고쳐도 저장된 집에는 안 들어갔다 — 열 때 설비 자리만 지금 규칙으로 다시 잡는다
+//   (부엌 장 · 집 모양은 그대로. 사용자 2026-11-23 「스위치와 패널 … 열고 들어가는 문 옆에」)
+//   자리는 houseAt 기준이라 다시 잡은 기준점이 저장된 것과 다르면 그대로 둔다
+if (d.house && d.houseMep) {
+  try { const r = kitchenOf(d.house, JSON.parse(JSON.stringify(d)) as Design, {}); if (!('error' in r) && r.design.houseMep && r.design.houseAt?.x === d.houseAt?.x && r.design.houseAt?.z === d.houseAt?.z) d.houseMep = r.design.houseMep; } catch (e) { console.warn('[설비] 집 설비 자리 다시 잡기', e); }
+}
 let cands: Candidate[] = [];
 let current: Candidate | null = null;
 /** 부엌을 다시 지은 횟수 — 굽기 장면 키(stage.stateKey)에 넣는다 */
@@ -172,8 +189,9 @@ const stage = new Stage($('#three'));
   });
   // 공간이 바뀔 때 화면 — 사용자 2026-11-10 「공간 변경되면 깜빡이는데 왜그래?」(시험 브라우저에선 어두운 프레임이 안 나온다).
   //   방을 다시 만든 뒤 6초 동안 그릴 때마다 그린 직후(화면에 나갈 그림)를 48×27 로 찍어 밝기 · 어두운 화소 %, 그리기 시간, 앱 안 사건 · 프레임 간격을 남긴다.
-  //   바뀌기 전 밝기는 평소 0.5초마다 찍어 둔 마지막 값
-  {
+  //   바뀌기 전 밝기는 평소 0.5초마다 찍어 둔 마지막 값.
+  //   주소에 ?flicklog 가 있을 때만 — 그리기마다 3D 화면을 CPU 로 읽어 와(GPU 기다림) 불러오기 · 굽기 동안 화면 스레드 16.6초를 썼다(2026-11-23 프로파일, 사용자 「최적화좀 해봐」)
+  if (new URLSearchParams(location.search).has('flicklog')) {
     const st = stage as unknown as Record<string, (...a: unknown[]) => unknown>;
     const g = new OffscreenCanvas(48, 27).getContext('2d', { willReadFrequently: true })!;
     let until = 0, t0 = 0, lastRaf = 0, lastIdle = 0, before = -1, rows: number[][] = [], evs: [number, string][] = [];
@@ -210,7 +228,9 @@ const stage = new Stage($('#three'));
       const s = performance.now();
       const v = rr(...a);
       try {
-        if (until) { const ms = performance.now() - s, [lum, dark] = shot(); if (rows.length < 500) rows.push([Math.round(s - t0), Math.round(ms), lum, dark]); }
+        // 도면 불러오기 애니메이션 동안은 찍지 않는다 — 프레임마다 화면을 읽어 오느라(GPU → CPU) 애니메이션이 끊겼다(2026-11-19 실측: 불러오기 화면 스레드 시간의 절반)
+        if (stage.building) { /* 쉼 */ }
+        else if (until) { const ms = performance.now() - s, [lum, dark] = shot(); if (rows.length < 500) rows.push([Math.round(s - t0), Math.round(ms), lum, dark]); }
         else if (s - lastIdle > 500) { lastIdle = s; before = shot()[0]; }
       } catch { /* 찍기 실패는 화면과 무관 */ }
       return v;
@@ -225,11 +245,22 @@ const status = $('#status');
 const say = (t: string | null) => { status.hidden = !t; if (t) status.textContent = t; };
 
 /* ───────── 방 · 부엌 다시 만들기 ───────── */
+/** 도면 불러오는 중 — 새로 만든 방 · 부엌 묶음을 숨긴 채 장면에 올린다(완성된 장면이 먼저 보였다가 사라지지 않게). buildAnim 이 드러낸다 */
+let buildHide = false;
 function rebuildRoom() {
   const floor = cat.floors.find((x: { id: string }) => x.id === d.floor);
   // 벽지 — 벽마다 → 공간별 → 전체
   const wallOf = (sp: WallSpace, k: string) => cat.walls.find((x: { id: string }) => x.id === wallpaperOf(d, sp, k));
-  stage.setRoom(buildRoom(d, { floor, wallOf }, BASE), d);
+  const ro = buildRoom(d, { floor, wallOf }, BASE);
+  const fl = (id: string) => cat.floors.find((x: { id: string }) => x.id === id);
+  const hg = houseAround(d, { floor, wallOf, tileFloor: fl(HOUSE_TILE_FLOOR_ID), tileWall: fl(HOUSE_TILE_WALL_ID) }, BASE);           // 집 모드 — 부엌 둘레 집(도면 읽기 결과) · 방 바닥 마루 · 벽 벽지
+  if (hg) ro.group.add(hg);
+  const hd = houseDevices(d, () => stage.invalidate(true));          // 집 전체 설비의 실물 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)
+  if (hd) ro.group.add(hd);
+  const hl = houseLampFx(d);           // 집 천장 조명 등기구 — 방마다 메인 · 복도 다운라이트(빛은 라이트맵에 굽는다)
+  if (hl) ro.group.add(hl);
+  stage.setRoom(ro, d);
+  if (buildHide) ro.group.visible = false;   // 도면 불러오는 중 — 3D 생성 애니메이션이 드러낸다
   plan.render(d, current);
 }
 const FOLD_KEYS = new Set(['cafeTall', 'foldTall']);
@@ -310,6 +341,7 @@ async function rebuildKitchen() {
   if (token !== buildToken) return;
   kitchenVer++;
   stage.setKitchen(k.group);
+  if (buildHide) k.group.visible = false;
   lastKitchen = k;
   setDoors(k.doors, doorsT);
   islLive = null;
@@ -411,42 +443,9 @@ function changed(opts: { room?: boolean; plan?: boolean; keep?: boolean; kitchen
   else if (opts.kitchen) void rebuildKitchen();
 }
 
-/* ───────── 1 공간 크기 ───────── */
-// 가로 = 정면 벽 길이 · 세로 = 옆 벽 길이 (정면 = 트인 쪽에서 마주 보는 벽). 정면이 왼/오른쪽 벽(1 · 3)이면 가로가 방 d 축
-const roomAxis = (ui: 'w' | 'd' | 'h'): 'w' | 'd' | 'h' => (ui === 'h' ? 'h' : (viewWalls(d.openWall).front % 2 === 0) === (ui === 'w') ? 'w' : 'd');
-function syncRoomInputs() { for (const k of ['w', 'd', 'h'] as const) $<HTMLInputElement>(`#r-${k}`).value = String(d.room[roomAxis(k)]); }
-for (const k of ['w', 'd', 'h'] as const) {
-  const inp = $<HTMLInputElement>(`#r-${k}`);
-  inp.value = String(d.room[roomAxis(k)]);
-  inp.addEventListener('change', () => {
-    const v = Math.round(Number(inp.value)), ax = roomAxis(k);
-    const lim = k === 'h' ? [2100, 3200] : [1800, 9000];
-    d.room[ax] = Math.max(lim[0], Math.min(lim[1], v || d.room[ax]));
-    inp.value = String(d.room[ax]);
-    d.openings.forEach((o) => clampOpening(o, d));
-    renderOpenings();
-    changed();
-    aim();
-  });
-}
+/* ───────── 공간 — 「도면 불러오기」로만 만든다(공간 크기 · 거실 연결 입력은 없앰, 사용자 2026-11-18 「도면 불러오기만 있으면 될거 같아 공간크기 입력은 삭제해」) ───────── */
 
-/* 거실 쪽(트인 벽) */
-function renderOpenWall() {
-  $('#openwall').innerHTML = [['', '없음'], ...([0, 1, 2, 3] as WallId[]).map((w) => [String(w), WALL_NAMES[w]])]
-    .map(([v, n]) => `<button data-ow="${v}" class="${String(d.openWall ?? '') === v ? 'on' : ''}">${n}</button>`).join('');
-}
-$('#openwall').addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest('[data-ow]') as HTMLElement | null;
-  if (!b) return;
-  d.openWall = b.dataset.ow === '' ? null : (Number(b.dataset.ow) as WallId);
-  // 트인 벽에 있던 문 · 창 · 공간은 옆 벽으로
-  for (const o of d.openings) if (o.wall === d.openWall) { o.wall = ((o.wall + 1) % 4) as WallId; clampOpening(o, d); }
-  for (const o of d.openings) clampOpening(o, d);   // 거실 벽에 있던 것 — 거실이 없어졌으면 부엌 벽으로
-  d.walls = d.walls.filter((w) => w !== d.openWall);
-  renderOpenWall(); renderOpenings(); syncRoomInputs(); changed({ room: true, plan: true }); aim();
-});
-
-/* ───────── 2 공간 구조 ───────── */
+/* ───────── 1 공간 구조 ───────── */
 const LAYOUTS: [LayoutKind, string, string, string][] = [
   ['I', 'ㅡ자', '정면 한 벽', 'M8 12h38'],
   ['L', 'ㄱ자', '왼쪽 + 정면', 'M8 12h38M8 12v32'],
@@ -1107,6 +1106,7 @@ stage.viewWin = () => viewWindow();   // 3D 치수 칸이 정보 창 · 도구 �
 stage.getSel = () => ({ item: picked ?? undefined, island: islandSel, hob: hobSel, opening: selectedOp, dining: diningSel });
 // ESC — 끄는 중이면 원래 자리로, 아니면 선택 해제(장 · 아일랜드 · 쿡탑 · 개구부 · 벽)
 window.addEventListener('keydown', (e) => {
+  if (houseEdit.open) return;
   if (e.key !== 'Escape') return;
   const t = e.target as HTMLElement;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) { t.blur(); return; }
@@ -1139,7 +1139,7 @@ $('#styles').addEventListener('click', (e) => {
   // 수납 많이 ↔ 코너 팬트리장 체크 — 수납 많이를 고르면 켜지고, 수납 많이에서 다른 스타일로 가면 꺼진다(직접 끄면 그대로 빠진다)
   if (d.style === 'storage' && prev !== 'storage') d.cornerPantry = true;
   else if (prev === 'storage' && d.style !== 'storage') d.cornerPantry = false;
-  if (d.style === 'cafe' && !d.island) { d.island = true; renderOpenWall(); renderLayouts(); renderIsland(); }
+  if (d.style === 'cafe' && !d.island) { d.island = true; renderLayouts(); renderIsland(); }
   renderStyles(); changed({ plan: true });
 });
 
@@ -1655,9 +1655,8 @@ async function runPrompt() {
     : `<em>알아들은 조건이 없습니다 — 예) 「수납 많이」 「답답하지 않게」 「동선이 편하게」 「카페 스타일」</em>`) + (r.reply ? `<em class="ai-reply">${esc(r.reply)}</em>` : '');
   if (JSON.stringify(d) === before) return;
   for (const o of d.openings) clampOpening(o, d);
-  syncRoomInputs();
   if (!grade().doors.some((x) => x.obs === d.door)) d.door = usableDoors(grade())[0].obs;
-  renderOpenWall(); renderLayouts(); renderIsland(); renderClear(); renderOpenings(); renderStyles(); renderGrades(); renderMats(); renderAppliances(); renderDining();
+  renderLayouts(); renderIsland(); renderClear(); renderOpenings(); renderStyles(); renderGrades(); renderMats(); renderAppliances(); renderDining();
   changed({ room: true, plan: true }); aim();
 }
 $('#prompt-go').addEventListener('click', () => void runPrompt());
@@ -1792,7 +1791,7 @@ function pick(it: Item | null) {
   box.querySelectorAll<HTMLElement>('[data-fe]').forEach((b) => b.addEventListener('click', () => {
     const fr = current?.items.find((x) => x.tag === 'fridge');
     const wall = Number(box.querySelector<HTMLSelectElement>('[data-fw]')?.value ?? fr?.wall ?? 0) as WallId;
-    if (b.dataset.fe === 'auto') delete d.fridgeAt; else d.fridgeAt = { wall, end: b.dataset.fe as 'start' | 'end' };
+    if (b.dataset.fe === 'auto') { delete d.fridgeAt; delete d.tallLen; } else d.fridgeAt = { wall, end: b.dataset.fe as 'start' | 'end' };
     saveDesign(d); pick(null); replan(true);
     const nf = current?.items.find((x) => x.tag === 'fridge');
     if (d.fridgeAt && nf && (nf.wall !== d.fridgeAt.wall)) say('그 자리에 냉장고장이 들어가지 않아 다른 자리에 놓았습니다');
@@ -2227,6 +2226,7 @@ function zoomToSelection() {
 }
 // 한글 입력 상태에서도 되게 키 자리(code)로 본다. Ctrl+Z(되돌리기)와 글 입력 칸은 건드리지 않는다
 window.addEventListener('keydown', (e) => {
+  if (houseEdit.open) return;
   if (e.code !== 'KeyZ' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   const t = e.target as HTMLElement;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
@@ -2936,7 +2936,6 @@ function resizeRoom(axis: 'w' | 'd', delta: number, grow: Grow) {
   for (const o of d.openings) { o.t = shiftAny(o.wall, o.t); clampOpening(o, d); }
   if (d.fix) for (const k of Object.keys(d.fix) as FixKey[]) { const f = d.fix[k]!; if (!f.island) f.c = shiftT(f.wall, f.c); }
   if (d.islandCfg.pos && s) d.islandCfg.pos = { ...d.islandCfg.pos, [axis === 'w' ? 'x' : 'z']: d.islandCfg.pos[axis === 'w' ? 'x' : 'z'] + s };
-  syncRoomInputs();
   renderOpenings();
 }
 /** 벽 메뉴의 「늘어나는 쪽」 — 그 벽을 마주 봤을 때 왼쪽(벽 시작) · 양쪽 · 오른쪽(벽 끝) */
@@ -3474,6 +3473,25 @@ document.querySelectorAll<HTMLElement>('[data-pz]').forEach((b) => b.addEventLis
   $('#pz-flow').addEventListener('click', () => { plan.showFlow = !plan.showFlow; vf.flow = plan.showFlow; saveView(); $('#pz-flow').classList.toggle('on', plan.showFlow); plan.render(d, current); });
   plan.render(d, current);
 }
+// 도면 편집(집 모드에서만 단추가 보임) — 도면 생성기의 편집기를 그대로(houseEditor.ts). 2D 로 크게 열고, 적용 · 닫기 때 고친 도면으로 다시 가져온다
+const houseEdit = new HouseEditView({
+  box: $('#plan-box'), house: () => d.house ?? null, img: () => d.houseImg,
+  apply: async (h) => { await importHouse(h, d.houseImg); },
+  changed: (open) => { $('#pz-edit').classList.toggle('on', open); if (!open) plan.render(d, current); },
+});
+$('#pz-edit').addEventListener('click', () => {
+  if (houseEdit.open) { void houseEdit.close(true); return; }
+  if (!$('#viewport').classList.contains('v2d')) setDim(true);
+  void houseEdit.show();
+});
+// 도면 겹쳐 보기(집 모드에서만 단추가 보임) — 가져온 평면도 그림을 반투명으로. 보기 설정에 기억
+{
+  const vo = viewCfg as { overlay?: boolean };
+  plan.showOverlay = !!vo.overlay;
+  const b = $('#pz-ovl');
+  b.classList.toggle('on', plan.showOverlay);
+  b.addEventListener('click', () => { plan.showOverlay = !plan.showOverlay; vo.overlay = plan.showOverlay; saveView(); b.classList.toggle('on', plan.showOverlay); plan.render(d, current); });
+}
 // 설비 층(평면도) — 머리 「설비」 단추 · 종류 칩(보기 설정에 기억). 인입점 · 콘센트를 끌면 그 자리에 고정(설계에 저장, 되돌리기 · 파일에 들어감)
 {
   const vm = viewCfg as { mepOn?: boolean; mepPlan?: Sys[] };
@@ -3714,7 +3732,7 @@ function clearSelection() {
 }
 /** 패널 전부를 설계에 맞춰 다시 */
 function refreshPanels() {
-  syncRoomInputs(); renderOpenWall(); renderLayouts(); renderIsland(); renderClear(); renderOpenings(); renderStyles(); renderGrades(); renderMats(); renderAppliances(); renderDining(); renderMep();
+  renderLayouts(); renderIsland(); renderClear(); renderOpenings(); renderStyles(); renderGrades(); renderMats(); renderAppliances(); renderDining(); renderMep();
   $<HTMLInputElement>('#fridge-on').checked = !d.noFridge;
 }
 /** 설계 · 배치안을 그대로 놓는다 — 자동 배치는 다른 안 목록에만 쓰고, 지금 안은 저장된 배치(직접 고친 장 포함) 그대로 */
@@ -3738,6 +3756,39 @@ async function applySnapshot(s: Snapshot, record: boolean) {
   if (!record) { clearTimeout(commitTimer); hist.sync(encode({ design: d, plan: current })); try { localStorage.setItem(PLAN_KEY, hist.last!); } catch { /* 화면은 그대로 */ } }
   restoring = false;
   renderHistory();
+}
+/** 도면 읽기 결과(집)를 불러온다 — 주방 방 → 엔진 공간 · 도면 부엌 기호 → 배치 손잡이 → 자동 배치 1안. 불러오기 전 설계는 되돌리기 한 단계로 남는다.
+ *  사용자 2026-11-17 「도면생성 기능의 공간을 가져와서 부엌을 자동으로 배치」 */
+/** pre — 부엌 쪽 그림 읽기를 이미 한 집(도면 읽기 작업자)이면 그 알림 글. 있으면 그림을 다시 읽지 않는다 */
+async function importHouse(h: HouseInfo, img?: string, pre?: string[]): Promise<{ notes: string[]; error?: string }> {
+  // 도면 그림이 있으면 부엌을 그림에서 다시 읽는다(상판 줄 · 반도형 길이 · 싱크 · 쿡탑 · 냉장고 자리) — 도면 읽기 표시보다 우선, 못 찾은 것은 도면 읽기 것(houseRead)
+  const readNotes: string[] = [];
+  // AI 없이 — 이름 없는 방을 바닥 색으로, 주방 · 거실을 쿡탑 기호로 가린다(이미 이름 · 주방이 있으면 그대로)
+  if (pre) readNotes.push(...pre);
+  if (img && !pre) { const gs = await guessHouseImage(h, img); h = gs.house; readNotes.push(...gs.notes); }
+  if (img && !pre) {
+    const k = kitchenRoomOf(kitchenHouse(h).house);
+    const rd = k ? await readKitchenImage(h, img, k.rect) : null;
+    if (rd) { h = { ...h, marks: mergeMarks(h.marks, rd.marks) }; readNotes.push(...rd.notes); }
+    // 설비 공간(X 상자) — 공용 배기 덕트 자리의 근거(houseKitchen 집 구조 → 설비 인입점)
+    const sh = await readShaftsImage(h, img);
+    if (sh.length) h = { ...h, shafts: sh };
+    // 욕실 — 이름 없는 칸 가운데 하늘색 바닥(물 쓰는 공간). 욕실 환기구를 달고, 보일러 놓을 「연결 공간」 후보에서 뺀다
+    const wet = new Set(await readBathsImage(h, img));
+    if (wet.size) { h = { ...h, rooms: h.rooms.map((r) => (wet.has(r.id) ? { ...r, kind: 'bath' as const, name: '욕실' } : r)) }; readNotes.push(`바닥 색으로 욕실 ${wet.size}칸을 알아봤습니다`); }
+  }
+  const r = kitchenOf(h, JSON.parse(JSON.stringify(d)) as Design, { fromImage: readNotes.length > 0 });
+  if ('error' in r) { say(r.error); setTimeout(() => say(null), 4000); return { notes: [], error: r.error }; }
+  r.notes.unshift(...readNotes);
+  houseSurfDefaults(r.design);   // 집 모드 기본 마감 — 바닥 마루 · 벽 벽지(비어 있을 때만)
+  // 도면 그림 — 평면도 겹쳐 보기용(없으면 빼서 예전 집 그림이 남지 않게)
+  if (img) r.design.houseImg = img; else delete r.design.houseImg;
+  await applySnapshot({ design: r.design, plan: null }, true);
+  if (!current && cands[0]) { current = cands[0]; robotWant = robotsOf(current); renderCands(); renderRunLen(); plan.render(d, current); await rebuildKitchen(); commit(); }
+  const warn = [...r.notes, ...(current?.warnings ?? [])];
+  // 알림은 부른 쪽이 띄운다 — 여기서 길게 띄우면 3D 생성 애니메이션을 가린다(도면 불러오기는 끝난 뒤 한 줄로 알린다)
+  if (warn.length && !buildHide) { say(warn.join(' · ')); setTimeout(() => say(null), 6000); }
+  return { notes: warn };
 }
 function undo() {
   if (commitTimer) { clearTimeout(commitTimer); commit(); }     // 아직 안 쌓인 마지막 변경부터
@@ -3807,11 +3858,91 @@ function saveBom() {
 $('#f-save').addEventListener('click', () => void saveFile());
 $('#f-bom').addEventListener('click', saveBom);
 $('#f-open').addEventListener('click', () => $<HTMLInputElement>('#f-input').click());
+// 도면 불러오기 — 평면도 그림 → 도면 생성기 읽기(planUpload.ts) → 집 → 그 공간에 부엌 배치. 공간 구조(크기 · 모양)로 만드는 것과 따로
+$('#f-plan').addEventListener('click', () => $<HTMLInputElement>('#f-plan-input').click());
+// AI 읽기 체크 — 기본 끔. 켜면 도면 글자(방 이름 · 치수 숫자)를 AI 로 읽는다(사용자 2026-11-19 「퀄리티나 정확도가 떨어지면 AI모델 사용 체크해서 사용하게하자 기본은 사용 안하는거야」)
+{
+  const cb = $<HTMLInputElement>('#f-plan-ai'); cb.checked = planAiOn();
+  cb.addEventListener('change', () => { try { localStorage.setItem('kp.planAI', cb.checked ? '1' : '0'); } catch { /* 저장 못 해도 이번엔 그대로 */ } say(cb.checked ? '도면 글자를 AI 로 읽습니다(방 이름 · 치수 숫자)' : 'AI 없이 도면을 읽습니다(기본) — 방 종류 · 주방 자리는 그림에서 찾습니다'); setTimeout(() => say(null), 4000); });
+}
+$<HTMLInputElement>('#f-plan-input').addEventListener('change', (e) => {
+  const inp = e.target as HTMLInputElement, f = inp.files?.[0]; inp.value = '';
+  if (f) void loadPlanImage(f);
+});
+/** 도면 글자를 AI 로 읽을지 — 기본 끔. 「도면 불러오기」 옆 「AI 읽기」 체크(localStorage kp.planAI) */
+function planAiOn(): boolean { try { return localStorage.getItem('kp.planAI') === '1'; } catch { return false; } }
+async function loadPlanImage(f: Blob): Promise<{ notes: string[]; error?: string }> {
+  // 생성 과정은 3D 화면에서만 보여 준다(사용자 2026-11-19 「도면 불러오기를 왜 2D 이미지를 보여주고 스캔하는것처럼 처리하고 있지? 3D 화면에서 공간을 생성하라니까」).
+  //   읽는 동안: 3D 화면으로 바꾸고 이전 장면(방 · 부엌)을 비운다. 결과가 나오면: 새 장면을 숨긴 채 올린 뒤 buildAnim 이 벽부터 차례로 드러낸다
+  if ($('#viewport').classList.contains('v2d')) setDim(false);
+  const oldRoom = stage.room?.group, oldKit = stage.kitchen;
+  const showOld = () => { if (stage.room?.group === oldRoom && oldRoom) oldRoom.visible = true; if (stage.kitchen === oldKit && oldKit) oldKit.visible = true; if (stage.room?.group) stage.room.group.visible = true; if (stage.kitchen) stage.kitchen.visible = true; stage.invalidate(true); };
+  if (oldRoom) oldRoom.visible = false; if (oldKit) oldKit.visible = false; stage.invalidate(true);
+  buildHide = true;
+  stage.holdBake(true);   // 라이트맵은 생성 애니메이션이 끝난 뒤에(아래 finally)
+  // as — 미리 보기는 AI 를 기다리는 동안 콜백(startPreview)에서도 생긴다. 타입 좁히기가 null 로 굳지 않게
+  let pv = null as ReturnType<typeof previewBuild3d> | null, pvGroup = null as THREE.Object3D | null;
+  /** 미리 보기 치우기 — 돌던 각도를 돌려준다(본 애니메이션이 이어 돈다) */
+  const endPreview = () => { const th = pv?.stop(); pv = null; if (pvGroup) { pvGroup.removeFromParent(); disposeTree(pvGroup); pvGroup = null; } return th; };
+  try {
+    // 도면 읽기는 작업자에서 — 집(벽 · 문 · 창)이 나오는 대로 벽부터 세우기 시작하고, 그동안 부엌 쪽 읽기 · 장 배치를 한다.
+    //   작업자를 못 띄우면 예전처럼 화면 스레드에서 읽는다(그때는 다 읽은 뒤에 애니메이션)
+    let r: { house: HouseInfo; img: string; warnings: string[] }, preNotes: string[] | undefined;
+    let job: Awaited<ReturnType<typeof startPlanRead>> | null = null;
+    // 미리 보기 집 — 원점은 집 둘레 네모의 왼쪽 위. 본 장면(부엌 구석이 원점)이 준비되면 같은 시점으로 바꿔 끼운다
+    const startPreview = (hw: HouseInfo) => {
+      if (pv) return;
+      const xs = hw.walls.flatMap((w) => [w.a[0], w.b[0]]), zs = hw.walls.flatMap((w) => [w.a[1], w.b[1]]);
+      if (!xs.length) return;
+      const at0 = { x: Math.min(...xs), z: Math.min(...zs) }, sx = Math.max(...xs) - at0.x, sz = Math.max(...zs) - at0.z;
+      const pg = houseAround({ ...d, house: hw, houseAt: at0, room: { ...d.room, w: 0, d: 0 } } as Design);
+      if (pg) { pvGroup = pg; stage.scene.add(pg); pv = previewBuild3d(stage as unknown as BuildStage, $('#viewport'), { group: pg, center: [sx / 2000, sz / 2000], span: Math.max(sx, sz) / 1000 }); }
+    };
+    // AI 읽기를 켰으면 AI 답(10초 남짓)을 기다리는 동안 AI 없이 만든 집으로 먼저 세운다 — 그동안 상태 글은 띄우지 않는다(애니메이션을 가린다)
+    let previewing = false;
+    try { job = await startPlanRead(f, (s) => { if (!previewing) say(s); }, planAiOn(), (hw) => { previewing = true; say(null); startPreview(hw); }); } catch (e) { console.warn('[도면 불러오기] 작업자 읽기 실패 — 화면 스레드로', e); }
+    if (job) {
+      startPreview(job.raw);   // AI 를 안 쓰면 여기서 처음 세운다(AI 를 썼으면 이미 도는 미리 보기를 이어 간다)
+      say(null);
+      const rd = await job.done;
+      r = { house: rd.house, img: job.img, warnings: job.warnings }; preNotes = rd.notes;
+    } else r = await readPlanFile(f, (s) => say(s), planAiOn());
+    const res = await importHouse(r.house, r.img, preNotes);
+    if (pv && !res.error) await stage.precompile([stage.room?.group, stage.kitchen]);   // 본 장면 셰이더 미리 준비(미리 보기가 도는 동안)
+    if (pv) await pv.wallsDone;                 // 벽 · 문 · 창이 다 설 때까지(대개 이미 끝났다)
+    const from = endPreview();
+    buildHide = false;
+    if (res.error) {   // 읽기 단계 경고(AI 실패 등)가 원인일 때가 많다 — 같이 보여 준다
+      showOld();
+      const m = r.warnings.length ? `${res.error} · ${r.warnings[0]}` : res.error;
+      say(m); setTimeout(() => say(null), 10000);
+      return { notes: r.warnings, error: m };
+    }
+    if (d.house && d.houseAt) {
+      const at = d.houseAt, xs = d.house.walls.flatMap((w) => [w.a[0], w.b[0]]), zs = d.house.walls.flatMap((w) => [w.a[1], w.b[1]]);
+      // 라이트맵은 애니메이션과 같이 굽는다 — 애니메이션이 stage.buildFinal 을 걸어 굽기가 완성 모습을 읽게 한다(아래 playBuild3d 가 부르는 즉시 건다)
+      queueMicrotask(() => stage.holdBake(false));
+      await playBuild3d(stage as unknown as BuildStage, $('#viewport'), { from, center: [((Math.min(...xs) + Math.max(...xs)) / 2 - at.x) / 1000, ((Math.min(...zs) + Math.max(...zs)) / 2 - at.z) / 1000], span: Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 1000, rooms: d.house.rooms.map((r) => ({ kind: r.kind, poly: r.poly.map((q) => [(q[0] - at.x) / 1000, (q[1] - at.z) / 1000] as [number, number]) })), labels: (d.house.labels ?? []).map((l) => ({ name: l.name, x: (l.at[0] - at.x) / 1000, z: (l.at[1] - at.z) / 1000 })), end: (() => { const Wm = d.room.w / 1000, Dm = d.room.d / 1000, k = Math.max(Wm, Dm); return { pos: [Wm / 2 + k * 0.15, k * 1.1, Dm / 2 + k * 0.9] as [number, number, number], target: [Wm / 2, 0.6, Dm / 2] as [number, number, number] }; })() });
+    }
+    showOld();
+    // 끝나도 3D 화면에 그대로 둔다 — 예전엔 평면도(2D)로 넘어갔다(사용자 2026-11-19 「왜 불러오기가 끝나고 평면도 모드로 돌아가는거지?」). 평면도는 작은 창 · 2D 단추로 본다
+    const notes = [...r.warnings, ...res.notes];
+    say(`도면을 불러와 부엌을 배치했습니다 — 평면도 「도면 편집」으로 벽 · 공간을 고칠 수 있습니다${r.warnings.length ? ' · ' + r.warnings[0] : ''}`); setTimeout(() => say(null), 8000);
+    return { notes };
+  } catch (e) {
+    endPreview(); buildHide = false; showOld();
+    console.error('[도면 불러오기]', e);   // 어디서 났는지 콘솔에 남긴다(화면 글자만으로는 원인을 못 찾는다)
+    const m = `도면을 읽지 못했습니다 — ${String((e as Error).message ?? e)}`;
+    say(m); setTimeout(() => say(null), 6000);
+    return { notes: [], error: m };
+  } finally { if (stage.building) stage.holdBake(false); }   // 애니메이션 시작 때 이미 풀었으면 다시 걸지 않는다(다시 걸면 굽던 단계를 처음부터)
+}
 $<HTMLInputElement>('#f-input').addEventListener('change', (e) => { const inp = e.target as HTMLInputElement; const f = inp.files?.[0]; inp.value = ''; if (f) void openFile(f); });
 $('#h-undo').addEventListener('click', undo);
 $('#h-redo').addEventListener('click', redo);
 // 단축키 — 글자 입력 중엔 그 칸의 되돌리기를 그대로 둔다
 window.addEventListener('keydown', (e) => {
+  if (houseEdit.open) return;     // 도면 편집 중엔 편집기가 되돌리기 · 다시를 맡는다
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const t = e.target as HTMLElement;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
@@ -3846,6 +3977,6 @@ renderHistory();
 void rebuildKitchen();
 aim();
 // 시험용
-(window as unknown as Record<string, unknown>).__kp = { d, stage, get cands() { return cands; }, get current() { return current; }, get kitchen() { return lastKitchen; }, replan, resizeItem, nudgeItem, dragItem, rebuildKitchen, pick, pickOpening, moveOpening, plan, swapItem, runRobot, addBeside, removeItem, get robotRun() { return robotRun; }, pickLamp, get lampSel() { return lampSel; }, robotPath, wallLength: (w: WallId) => wallLength(d.room, w), cabSpan: (w: WallId) => cabSpan(d, w),
-  moveItemTo, widthOptions, hist, undo, redo, commit, fileText: () => toFile({ design: d, plan: current }, { app: `kitchen-planner ${pkg.version}` }), openText: (t: string) => applySnapshot(fromFile(t), true),
+(window as unknown as Record<string, unknown>).__kp = { playBuild3d, houseEdit, d, stage, get cands() { return cands; }, get current() { return current; }, get kitchen() { return lastKitchen; }, replan, resizeItem, nudgeItem, dragItem, rebuildKitchen, pick, pickOpening, moveOpening, plan, swapItem, runRobot, addBeside, removeItem, get robotRun() { return robotRun; }, pickLamp, get lampSel() { return lampSel; }, robotPath, wallLength: (w: WallId) => wallLength(d.room, w), cabSpan: (w: WallId) => cabSpan(d, w),
+  moveItemTo, widthOptions, hist, undo, redo, commit, fileText: () => toFile({ design: d, plan: current }, { app: `kitchen-planner ${pkg.version}` }), openText: (t: string) => applySnapshot(fromFile(t), true), importHouse, loadPlanImage,
   bom: () => { const rows = current ? buildBom(d, current, cat, grade()) : []; return { rows, gaps: bomGaps(rows) }; } };

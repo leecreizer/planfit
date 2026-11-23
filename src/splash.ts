@@ -36,7 +36,17 @@ export function splashLayout(c: Candidate, d: Design): SplashSeg[] {
     if (wall == null) { if (s.t1 - s.t0 >= 1) seg.pieces.push([0, s.t1 - s.t0, 0, H]); continue; }
     if (done.has(wall)) continue;
     done.add(wall);
-    const [lo, hi] = cabSpan(d, wall);
+    let [lo, hi] = cabSpan(d, wall);
+    // 벽 끝이 천장까지 트였으면(벽 없음) 실제 벽은 그 앞에서 끝난다 — 벽 마감은 실제 벽 길이에만, 줄눈 · 결의 0점도 실제 벽 끝에서
+    //   (사용자 2026-11-18 「벽 마감을 벽 길이 기준으로 0점을 잡아 지금은 공간으로 잡는거 같아」)
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const o of d.openings) {
+        if (o.wall !== wall || o.kind !== 'open' || o.sill > 0 || o.h < d.room.h - 1) continue;
+        if (o.t <= lo + 1 && o.t + o.w > lo + 1) { lo = o.t + o.w; moved = true; }
+        if (o.t + o.w >= hi - 1 && o.t < hi - 1) { hi = o.t; moved = true; }
+      }
+    }
     const r0 = Math.max(lo, cfg.t0 ?? lo), r1 = Math.min(hi, cfg.len != null ? r0 + cfg.len : hi);
     seg.r0 = r0;
     if (r1 - r0 < 1) continue;
@@ -74,7 +84,9 @@ export function splashLayout(c: Candidate, d: Design): SplashSeg[] {
     for (const [b0, b1] of bumps) cuts.push(b0, b1);
     for (const x of its) cuts.push(x.t, x.t + x.w);
     for (const k of ctr) cuts.push(k.t0, k.t1);
-    for (const o of ops) cuts.push(o.t - CASING, o.t + o.w + CASING);
+    // 집 모드 트임(벽 없음)은 몰딩이 없다 — 몰딩 폭만큼 벽 마감을 더 비우지 않는다
+    const cas = (o: Opening) => (d.house && o.kind === 'open' ? 0 : CASING);
+    for (const o of ops) cuts.push(o.t - cas(o), o.t + o.w + cas(o));
     const xs = [...new Set(cuts.filter((x) => x >= r0 && x <= r1))].sort((x, y) => x - y);
     let top = 0;
     for (let i = 0; i + 1 < xs.length; i++) {
@@ -89,7 +101,7 @@ export function splashLayout(c: Candidate, d: Design): SplashSeg[] {
       // 이 세로줄의 구멍(창 · 문 · 개구부)을 빼고 남는 띠
       let bands: [number, number][] = yb - ya >= 20 ? [[ya, yb]] : [];
       for (const o of ops) {
-        if (!(mid > o.t - CASING && mid < o.t + o.w + CASING)) continue;
+        if (!(mid > o.t - cas(o) && mid < o.t + o.w + cas(o))) continue;
         const h0 = holeBot(o), h1 = holeTop(o);
         bands = bands.flatMap(([a, b]) => (h1 <= a || h0 >= b ? [[a, b]] : [[a, Math.min(b, h0)], [Math.max(a, h1), b]]) as [number, number][]);
       }

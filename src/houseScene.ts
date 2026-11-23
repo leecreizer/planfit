@@ -1,0 +1,263 @@
+// 집 모드 3D — 도면 읽기 프로젝트(floorplan)의 집 3D(buildHouse3D)를 부엌 엔진 둘레에 세운다.
+// 부엌 벽 · 바닥 · 천장도 도면 그대로 집 3D 가 그린다 — 엔진(room3d)은 집 모드에서 자기 상자를 세우지 않고 장만 놓는다(사용자 2026-11-18).
+// 사용자 2026-11-17 「도면생성 기능의 공간을 가져와서 부엌을 자동으로 배치」
+//
+// 공간 라이트맵(render/spaceao)이 방마다 굽게 집 3D 의 면을 방별로 나누고 이름을 붙인다(2026-11-19 — 예전엔 이름이 없어 집 모드에서는 안 구워졌다):
+//   house-wall(방 하나의 벽 면 · userData.houseRoom) · house-floor(방 바닥) · ceiling(방 천장) = 라이트맵을 받는 면. 방별로 나눠야 벽 밑으로 옆방 빛이 번지지 않는다
+//   house-out(집 바깥 · 방 아닌 곳을 보는 벽 면) · house-cap(벽 윗면) · house-base(방 없는 자리 바닥 · 천장) · house-solid(사선 벽 · 막힌 덩어리) = 받지 않는 면(가리기만)
+//   userData.lmCell = 텍셀 배율 — 주방이 든 방 1, 나머지 방 2(굽는 시간을 줄인다. 주방 밖은 그늘 경계가 조금 무르다)
+import * as THREE from 'three';
+import { buildHouse3D } from '@floorplan/house3d';
+import { cellOutline, inside } from './houseKitchen';
+import type { HouseInfo, P2 } from './house';
+
+/** 문 자리 바닥 — 문을 밀어서 여는 쪽 방(문짝이 넘어가는 방의 반대편)이 문 자리(문 폭 × 벽 두께)를 다 갖는다. 방 다각형은 벽 중심선이라 문 자리 바닥이 벽 한가운데에서
+ *  두 방(마루 · 타일)으로 갈렸다(사용자 2026-11-20 「공간이 구분될때 벽가운데로 잘리는데 도어 열림방향을 보고 벽을 포함해서 만들어」).
+ *  처음엔 문짝이 넘어가는 쪽 방에 주어, 안으로 열리는 욕실 문을 거실에서 보면 닫힌 문짝 앞 문턱에 욕실 타일이 드러났다
+ *  (사용자 2026-11-23 「문을 밀고 여는 곳 기준의 바닥이 되어야해」 — 욕실 · 발코니도 같은 규칙).
+ *  집 3D 를 세울 때만 쓴다(방 다각형 원본 — 주방 판정 · 라이트맵 묶음 — 은 그대로). 축에 맞는 벽 · 방만(사선은 그대로) */
+export function doorwayRooms(h: HouseInfo): HouseInfo {
+  const rect = (poly: P2[]) => poly.every((p, i) => { const q = poly[(i + 1) % poly.length]; return Math.abs(p[0] - q[0]) < 1 || Math.abs(p[1] - q[1]) < 1; });
+  /** 방 다각형에 네모를 더하거나(add) 빼기 — 꼭짓점 격자 칸으로 다시 테두리를 뜬다 */
+  const edit = (poly: P2[], r: { x0: number; z0: number; x1: number; z1: number }, add: boolean): P2[] => {
+    const gx = [...new Set([...poly.map((p) => p[0]), r.x0, r.x1])].sort((a, b) => a - b), gz = [...new Set([...poly.map((p) => p[1]), r.z0, r.z1])].sort((a, b) => a - b);
+    const cells = new Set<string>();
+    for (let i = 0; i + 1 < gx.length; i++) for (let j = 0; j + 1 < gz.length; j++) {
+      const cx = (gx[i] + gx[i + 1]) / 2, cz = (gz[j] + gz[j + 1]) / 2, inR = cx > r.x0 && cx < r.x1 && cz > r.z0 && cz < r.z1;
+      if (add ? inside(poly, cx, cz) || inR : inside(poly, cx, cz) && !inR) cells.add(`${i},${j}`);
+    }
+    const out = cellOutline(cells, gx, gz);
+    return out.length >= 4 ? out : poly;
+  };
+  let rooms = h.rooms;
+  for (const o of h.openings) {
+    if (o.kind !== 'door' || !o.side) continue;
+    const w = h.walls.find((q) => q.id === o.wall); if (!w) continue;
+    const hz = Math.abs(w.a[1] - w.b[1]) < 1, vt = Math.abs(w.a[0] - w.b[0]) < 1; if (hz === vt) continue;
+    const k = hz ? 0 : 1, sg = Math.sign(w.b[k] - w.a[k]) || 1, p0 = w.a[k] + sg * o.at, p1 = p0 + sg * o.w, lo = Math.min(p0, p1), hi = Math.max(p0, p1);
+    const c = hz ? w.a[1] : w.a[0], half = w.t / 2, mid = (lo + hi) / 2;
+    const at = (off: number): [number, number] => (hz ? [mid, c + off] : [c + off, mid]);
+    const swing = rooms.find((r) => !r.blocked && inside(r.poly, ...at(o.side! * (half + 150))));
+    const other = rooms.find((r) => !r.blocked && inside(r.poly, ...at(-o.side! * (half + 150))));
+    if (!swing || !other || swing === other || !rect(swing.poly) || !rect(other.poly)) continue;
+    const r = hz ? { x0: lo, x1: hi, z0: c - half, z1: c + half } : { x0: c - half, x1: c + half, z0: lo, z1: hi };
+    rooms = rooms.map((q) => (q === other ? { ...q, poly: edit(q.poly, r, true) } : q === swing ? { ...q, poly: edit(q.poly, r, false) } : q));
+  }
+  return rooms === h.rooms ? h : { ...h, rooms };
+}
+import { textureOwn } from './cabinet3d';
+import { wallpaperOf, type Design, type WallSpace } from './plan';
+
+const S = 0.001;
+
+type Surf = { map: string; size: number[] };
+/** 마감 — 사용자 2026-11-20 「바닥엔 마루」 → 「욕실 바닥과 벽에 타일, 현관은 바닥에 타일, 나머지 일반 공간의 벽은 하얀색 페인트」.
+ *  바닥: 마루(고른 바닥재) · 물 쓰는 곳 · 바깥 공간(욕실 · 현관 · 발코니 · 다용도실)은 바닥 타일
+ *  벽: 욕실은 벽 타일 · 나머지는 흰 페인트(벽지를 고르면 그 벽지) */
+export type HouseSurf = { floor?: Surf; wallOf?: (space: WallSpace, key: string) => Surf | undefined; tileFloor?: Surf; tileWall?: Surf };
+const TILE_FLOOR = new Set(['bath', 'balcony', 'utility', 'entry']);
+const TILE_WALL = new Set(['bath']);
+/** 흰 페인트 — 벽지를 고르지 않은 벽 */
+const PAINT = '#f6f6f4';
+
+/** 부엌 엔진 둘레 집 3D(엔진 좌표, m). 집 모드가 아니면 null */
+export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group | null {
+  if (!d.house || !d.houseAt) return null;
+  const at = d.houseAt, h = doorwayRooms(d.house as HouseInfo) as typeof d.house, H = d.room.h;
+  const g = buildHouse3D(h as Parameters<typeof buildHouse3D>[0], d.houseAt, { H, labels: true });
+  const marks = g.getObjectByName('plan-marks');
+  if (marks) marks.visible = false;      // 도면 표기(문 · 창 기호 · 방 이름)는 위에서 볼 때만 — 우선 숨김
+  const rooms = h.rooms.filter((r) => !r.blocked);
+  const roomById = new Map(rooms.map((r) => [r.id, r]));
+  // 주방이 든 방(엔진 방 가운데가 든 방) — 가장 촘촘하게 굽는다
+  const kc: [number, number] = [at.x + d.room.w / 2, at.z + d.room.d / 2];
+  const kRoom = rooms.find((r) => inside(r.poly, kc[0], kc[1])) ?? rooms.find((r) => r.kind === 'kitchen');
+  // 벽 없이 이어진 방들 — 가름선(벽 아닌 방 경계) · 천장까지 트인 곳(open)으로 맞닿은 방은 한 공간으로 묶는다. 라이트맵 텍셀 크기를 같게 하고(spaceao 튄 빛 고르기도 이 묶음끼리),
+  //   예전엔 부엌(텍셀 1배) · 거실(2배)로 나뉘어 둘 경계를 지나는 기둥 앞면 · 바닥이 반씩 밝기가 달랐다(사용자 2026-11-20 「벽 바닥 천장 공간별로 연결되는 부분」)
+  const par = new Map(rooms.map((r) => [r.id, r.id]));
+  const root = (id: string): string => { let x = id; while (par.get(x) !== x) x = par.get(x)!; return x; };
+  const join = (a?: string, b?: string) => { if (a && b && a !== b) par.set(root(a), root(b)); };
+  const roomAtMm = (x: number, z: number) => rooms.find((r) => inside(r.poly, x, z))?.id;
+  const across = (a: [number, number], b: [number, number], off: number) => {
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1) return;
+    const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+    for (let s = 100; s < L; s += 300) { const x = a[0] + ux * s, z = a[1] + uz * s; join(roomAtMm(x - uz * off, z + ux * off), roomAtMm(x + uz * off, z - ux * off)); }
+  };
+  for (const [a, b] of h.splits ?? []) across(a, b, 150);
+  for (const o of h.openings) {
+    if (o.kind !== 'open') continue;
+    const w = h.walls.find((q) => q.id === o.wall); if (!w) continue;
+    const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) || 1, ux = (w.b[0] - w.a[0]) / L, uz = (w.b[1] - w.a[1]) / L;
+    across([w.a[0] + ux * o.at, w.a[1] + uz * o.at], [w.a[0] + ux * (o.at + o.w), w.a[1] + uz * (o.at + o.w)], w.t / 2 + 150);
+  }
+  // 도면에 가름선 · 트인 곳으로 적히지 않은 경계도 — 방 다각형의 변을 따라가며 그 자리에 벽이 없으면(벽 중심선에서 두께 절반 + 20 밖) 건너편 방과 묶는다.
+  //   어떤 도면이든 같은 규칙이 되게(사용자 2026-11-20 「어떤 도면이 와도 다 적용되서 생성되어야해」). 문 · 창이 난 벽은 벽으로 본다(문이 두 공간을 가른다)
+  const wallAt = (x: number, z: number) => h.walls.some((w) => {
+    const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - w.a[0]) * dx + (z - w.a[1]) * dz) / L2));
+    if (Math.hypot(x - w.a[0] - dx * t, z - w.a[1] - dz * t) > w.t / 2 + 20) return false;
+    const s = t * Math.sqrt(L2);   // 벽 위 자리 — 트인 곳(open)이면 벽 없음
+    return !h.openings.some((o) => o.wall === w.id && o.kind === 'open' && s >= o.at - 1 && s <= o.at + o.w + 1);
+  });
+  for (const r of rooms) for (let i = 0; i < r.poly.length; i++) {
+    const a = r.poly[i], b = r.poly[(i + 1) % r.poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 50) continue;
+    const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+    for (let s = 100; s < L - 50; s += 250) {
+      const x = a[0] + ux * s, z = a[1] + uz * s;
+      if (wallAt(x, z)) continue;
+      join(roomAtMm(x - uz * 150, z + ux * 150), roomAtMm(x + uz * 150, z - ux * 150));
+    }
+  }
+  const kGroup = kRoom ? root(kRoom.id) : null;
+  // 텍셀 크기는 모든 방 같게(1배) — 예전엔 주방 밖 방을 2배(저사양 160mm)로 구워 바닥 · 벽 · 천장 경계에서 가장자리 텍셀이 모서리에서 8cm 떨어지고
+  //   메운 칸이 커져 경계가 뭉개지고 고르지 않았다(사용자 2026-11-20 「부엌 거실은 잘 적용되는데 다른 공간들은 … 바닥 벽 천장 경계면」).
+  //   굽는 시간은 주방 밖 공간을 「먼 곳」(lmFar)으로 두어 빛 · 형상이 같으면 앞서 구운 값을 다시 쓰는 것으로 줄인다(spaceao farOf)
+  const cellOf = (_id: string) => 1;
+  const farOf = (id: string) => root(id) !== kGroup;
+  const groupOf = (id: string) => root(id);
+  // 굽기 순위 — 불러오기 때 라이트맵을 공간 순서대로 나눠 굽는다(spaceao 단계). 생성 애니메이션과 같은 순서: 거실 · 부엌 · 침실 · 욕실 · 드레스룸 · 나머지.
+  //   벽 없이 이어진 묶음은 그 안에서 가장 앞선 순위(사용자 2026-11-20 「라이트맵도 공간별로 우선순위 정해준 기준으로 먼저 돌려서 실시간 반영」)
+  const KIND_RANK = ['living', 'kitchen', 'bed', 'bath', 'dress'];
+  const gRank = new Map<string, number>();
+  for (const r of rooms) { const k = KIND_RANK.indexOf(r.kind), rk = k < 0 ? KIND_RANK.length : k, g = root(r.id); gRank.set(g, Math.min(gRank.get(g) ?? 99, rk)); }
+  const rankOf = (id: string) => gRank.get(root(id)) ?? KIND_RANK.length;
+  const roomAt = (x: number, z: number) => rooms.find((r) => inside(r.poly, x / S + at.x, z / S + at.z));
+  /** 집 안 바닥 위인가(엔진 좌표 m) — 바닥 사각형들, 없으면 방 다각형 */
+  const floorPolys = h.floor?.length ? h.floor : rooms.map((r) => r.poly);
+  const inHouse = (x: number, z: number) => floorPolys.some((f) => inside(f, x / S + at.x, z / S + at.z));
+  // 텍스처 재질 — 같은 그림 · 같은 거칠기는 하나(무늬는 실제 위치(m) 기준 UV 로 — 방이 달라도 이어진다 · 엔진 바닥 joinPlanes 와 같은 방식)
+  const texMats = new Map<string, THREE.MeshStandardMaterial>();
+  const texMat = (sf: Surf, rough: number) => {
+    const k = sf.map + '|' + rough;
+    let mt = texMats.get(k);
+    if (!mt) { mt = new THREE.MeshStandardMaterial({ map: textureOwn(base + sf.map), roughness: rough }); texMats.set(k, mt); }
+    return mt;
+  };
+  const paint = new THREE.MeshStandardMaterial({ color: PAINT, roughness: 0.92 });
+  /** 방 바닥 — 타일 자리면 바닥 타일, 아니면 마루. 없으면 null(도면 색) */
+  const floorOf = (rid: string): { mat: THREE.MeshStandardMaterial; size: number[] } | null => {
+    const r = roomById.get(rid);
+    if (!r) return null;
+    const sf = TILE_FLOOR.has(r.kind) ? surf?.tileFloor : surf?.floor;
+    return sf ? { mat: texMat(sf, TILE_FLOOR.has(r.kind) ? 0.35 : 0.55), size: sf.size } : null;
+  };
+  /** 방 벽 — 욕실은 벽 타일, 나머지는 고른 벽지(주방이 든 방 = 부엌 · 거실 = 거실 · 나머지 = 벽 너머 공간 고르기) 또는 흰 페인트 */
+  const wallMatOf = (rid: string): { mat: THREE.MeshStandardMaterial; size: number[] | null } | null => {
+    const r = roomById.get(rid);
+    if (!r) return null;
+    if (TILE_WALL.has(r.kind)) return surf?.tileWall ? { mat: texMat(surf.tileWall, 0.3), size: surf.tileWall.size } : null;
+    const sp: WallSpace = rid === kRoom?.id ? 'kitchen' : r.kind === 'living' ? 'living' : 'room';
+    const sf = surf?.wallOf?.(sp, `h${rid}`);
+    return sf ? { mat: texMat(sf, 0.92), size: sf.size } : { mat: paint, size: null };
+  };
+
+  for (const c of [...g.children]) {
+    const m = c as THREE.Mesh, tag = m.userData.house as string | undefined, rid = m.userData.houseRoom as string | undefined;
+    if (!m.isMesh) continue;
+    if (rid) {
+      m.name = 'house-floor'; m.userData.lmCell = cellOf(rid); m.userData.lmGroup = groupOf(rid); m.userData.lmFar = farOf(rid); m.userData.lmRank = rankOf(rid);
+      const fl = floorOf(rid);
+      if (fl) {
+        m.updateMatrix();
+        const pos = m.geometry.getAttribute('position'), v = new THREE.Vector3(), uv: number[] = [];
+        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrix); uv.push(v.x / fl.size[0], -v.z / fl.size[1]); }
+        m.geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        m.material = fl.mat;
+      }
+      continue;
+    }
+    if (tag === 'floor') { m.name = 'house-base'; continue; }
+    if (tag === 'wall-top') { m.name = 'house-cap'; continue; }
+    if (tag === 'blocked' || (tag === 'wall' && m.geometry.type !== 'BufferGeometry')) { m.name = 'house-solid'; continue; }
+    if (tag !== 'wall') continue;
+    // 벽 몸통(집 전체가 한 덩어리 — 축에 맞는 네모 면, 면마다 꼭짓점 6개) → 면이 보는 방별로 나눈다
+    const pos = m.geometry.getAttribute('position'), nor = m.geometry.getAttribute('normal');
+    const parts = new Map<string, { p: number[]; n: number[] }>();
+    for (let q = 0; q + 5 < pos.count; q += 6) {
+      let cx = 0, cz = 0;
+      for (let k = 0; k < 6; k++) { cx += pos.getX(q + k); cz += pos.getZ(q + k); }
+      cx /= 6; cz /= 6;
+      const nx = nor.getX(q), ny = nor.getY(q), nz = nor.getZ(q);
+      let rm = roomAt(cx + nx * 0.05, cz + nz * 0.05);
+      // 위 · 아래를 보는 면(창 아래 벽 윗면 · 문 위 벽 밑면)은 벽 두께 안이라 방이 안 잡힐 수 있다 — 둘레 0.2m 에서 찾는다
+      if (!rm && Math.abs(ny) > 0.5) for (const [dx, dz] of [[0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]]) { rm = roomAt(cx + dx, cz + dz); if (rm) break; }
+      // 세운 면인데 바로 앞이 방이 아닌 자리 — 트인 곳(천장까지 뚫린 통로)의 벽 끝면 · 벽 두께 띠는 앞이 방 사이 틈이다. 예전엔 '집 바깥'으로 쳐서
+      //   라이트맵을 안 받아(집 안에서 보이는 면만 17㎡) 옆 면과 밝기가 끊겼다(사용자 2026-11-20 「라이트맵 연결이 매끄럽지도 않고」 — 기둥 끝).
+      //   더 앞(0.3m) · 양옆(벽 따라 ±0.3m 앞)으로 찾아 닿는 방에 붙인다. 집 바깥을 보는 면은 거기도 방이 없어 그대로 바깥
+      //   단 면 바로 앞이 집 안(바닥이 깔린 곳)일 때만 — 바깥벽 모서리 면이 옆으로 찾다 모서리 너머 방에 붙어, 집 밖을 보는데 라이트맵(집 안만 굽는다)을 받아 검게 나왔다(사용자 2026-11-20 외부 사진)
+      if (!rm && Math.abs(ny) <= 0.5 && inHouse(cx + nx * 0.05, cz + nz * 0.05)) {
+        const tx = -nz, tz = nx;
+        for (const [a, b] of [[0.3, 0], [0.15, 0.3], [0.15, -0.3], [0.45, 0]]) { rm = roomAt(cx + nx * a + tx * b, cz + nz * a + tz * b); if (rm) break; }
+      }
+      const key = rm?.id ?? '';
+      let b = parts.get(key); if (!b) parts.set(key, b = { p: [], n: [] });
+      for (let k = 0; k < 6; k++) { b.p.push(pos.getX(q + k), pos.getY(q + k), pos.getZ(q + k)); b.n.push(nx, ny, nz); }
+    }
+    for (const [key, b] of parts) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3));
+      // 벽지 — UV 는 실제 크기(m) ÷ 벽지 한 장 크기. 세운 면은 벽 따라 · 높이, 위 · 아래를 보는 면(창 아래 · 문 위)은 평면 그대로
+      const pp = key ? wallMatOf(key) : null;
+      if (pp?.size) {
+        const uv: number[] = [], [sw, sh] = pp.size;
+        for (let i = 0; i < b.p.length / 3; i++) {
+          const x = b.p[i * 3], y = b.p[i * 3 + 1], z = b.p[i * 3 + 2], nx = b.n[i * 3], ny = b.n[i * 3 + 1], nz = b.n[i * 3 + 2];
+          if (Math.abs(ny) > 0.5) uv.push(x / sw, z / sh);
+          else if (Math.abs(nx) > Math.abs(nz)) uv.push(-Math.sign(nx) * z / sw, y / sh);
+          else uv.push(Math.sign(nz) * x / sw, y / sh);
+        }
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      }
+      const w = new THREE.Mesh(geo, pp?.mat ?? m.material); w.castShadow = w.receiveShadow = true;
+      w.name = key ? 'house-wall' : 'house-out'; w.userData.house = 'wall';
+      if (key) { w.userData.houseRoom = key; w.userData.lmCell = cellOf(key); w.userData.lmGroup = groupOf(key); w.userData.lmFar = farOf(key); w.userData.lmRank = rankOf(key); }
+      g.add(w);
+    }
+    m.removeFromParent(); m.geometry.dispose();
+  }
+  // 천장 — 방마다 한 장(방 모양 그대로, 아래를 본다), 높이 H. 이름 'ceiling' 이라 위에서 내려다보면 화면에서 숨는다(scene)
+  const cm = new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.9, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
+  for (const r of rooms) {
+    const shape = new THREE.Shape(r.poly.map((p) => new THREE.Vector2((p[0] - at.x) * S, (p[1] - at.z) * S)));
+    const c = new THREE.Mesh(new THREE.ShapeGeometry(shape), cm);
+    c.rotation.x = Math.PI / 2; c.position.y = H * S;
+    c.name = 'ceiling'; c.castShadow = c.receiveShadow = true; c.userData.houseRoom = r.id; c.userData.lmCell = cellOf(r.id); c.userData.lmGroup = groupOf(r.id); c.userData.lmFar = farOf(r.id); c.userData.lmRank = rankOf(r.id);
+    g.add(c);
+  }
+  // 방이 없는 자리(벽 사이 틈 · 트인 통로 위 벽 두께 띠 · 이름 없는 칸)도 덮는 바탕 천장 — 집 안 바닥과 같은 사각형들, 방 천장보다 2mm 위.
+  //   라이트맵도 받는다(성기게) — 예전엔 안 받아 트인 통로 위 띠만 실시간 빛으로 그려져 양옆 방 천장과 밝기가 끊겼다(사용자 2026-11-20).
+  //   방 천장 뒤에 가려진 부분은 텍셀만 차지한다(구울 때 표본은 면 아래 1.5cm — 방 천장 아래라 그 방 빛을 받는다)
+  for (const f of h.floor ?? []) {
+    const xs = f.map((p) => p[0] - at.x), zs = f.map((p) => p[1] - at.z);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    const c = new THREE.Mesh(new THREE.PlaneGeometry((x1 - x0) * S, (z1 - z0) * S), cm);
+    c.rotation.x = Math.PI / 2; c.position.set((x0 + x1) * S / 2, (H + 2) * S, (z0 + z1) * S / 2);
+    c.name = 'ceiling'; c.castShadow = c.receiveShadow = true; c.userData.lmFar = true;
+    g.add(c);
+  }
+  // 지붕판 — 그림자 전용(scene 이 숨김 층에 둔다 · 실시간에서만). 천장은 두께 없는 판이라 벽 윗면과 만나는 줄에서 그림자 보정만큼 햇빛이 샜다
+  //   (복도 벽 위 끝에 빛 점선 — 사용자 2026-11-19 그림의 빨간 원). 엔진 방의 지붕판(room3d)은 부엌만 덮어 집 모드에선 나머지 방이 비었다 — 집 전체를 두께 200 판으로
+  {
+    const xs = h.walls.flatMap((w) => [w.a[0], w.b[0]]), zs = h.walls.flatMap((w) => [w.a[1], w.b[1]]);
+    if (xs.length) {
+      const x0 = Math.min(...xs) - at.x - 300, x1 = Math.max(...xs) - at.x + 300, z0 = Math.min(...zs) - at.z - 300, z1 = Math.max(...zs) - at.z + 300, T = 200;
+      const roof = new THREE.Mesh(new THREE.BoxGeometry((x1 - x0) * S, T * S, (z1 - z0) * S), new THREE.MeshBasicMaterial({ color: '#000', shadowSide: THREE.FrontSide }));
+      roof.position.set((x0 + x1) * S / 2, (H + 6 + T / 2) * S, (z0 + z1) * S / 2);
+      roof.name = 'roof-shadow'; roof.castShadow = true; roof.receiveShadow = false;
+      g.add(roof);
+    }
+  }
+  g.name = 'house';
+  return g;
+}
+
+/** 집 안(바닥이 깔린 사각형들 · 바닥 ~ 천장) — 라이트맵은 이 안을 보는 면만 굽는다. 엔진 좌표 m. 집 모드가 아니면 null */
+export function houseInsideBoxes(d: Design): THREE.Box3[] | null {
+  if (!d.house || !d.houseAt) return null;
+  const at = d.houseAt, H = d.room.h * S;
+  const rects = (d.house.floor?.length ? d.house.floor : d.house.rooms.filter((r) => !r.blocked).map((r) => r.poly));
+  const out = rects.map((f) => {
+    const xs = f.map((p) => (p[0] - at.x) * S), zs = f.map((p) => (p[1] - at.z) * S);
+    return new THREE.Box3(new THREE.Vector3(Math.min(...xs) - 0.01, -0.02, Math.min(...zs) - 0.01), new THREE.Vector3(Math.max(...xs) + 0.01, H + 0.02, Math.max(...zs) + 0.01));
+  });
+  return out.length ? out : null;
+}

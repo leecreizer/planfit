@@ -1,0 +1,2 @@
+2f4a20502e031a14f788f5f5a8c275eb51e92048 Fri Nov 20 14:25:01 2026 +0900
+https://github.com/wrong-nebula/Fast-SDF-AO (MIT) — src/webgpu.js · webgpu-bake.js · webgpu-refl.js · contact-bvh.js 를 고치지 않고 그대로

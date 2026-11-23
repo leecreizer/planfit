@@ -71,6 +71,8 @@ function bodyOf(key: InletKey | 'outlet', p: V3, n: [number, number] | undefined
     const c: V3 = [p[0], z.h / 2, p[2]];
     return { geo: key === 'manifold' ? obox(c, z.w, z.h, z.d, nn) : ocyl(c, z.w, z.h), c, z, n: nn };
   }
+  // 천장에 다는 환기장치 — 자리(p)가 몸통 가운데다(벽에서 내밀지 않는다)
+  if (key === 'erv') { const cc: V3 = [p[0], p[1], p[2]]; return { geo: obox(cc, z.w, z.h, z.d, nn), c: cc, z, n: nn }; }
   const c: V3 = [p[0] + nn[0] * z.d / 2, p[1], p[2] + nn[1] * z.d / 2];
   return { geo: key === 'duct' ? ocyl(c, z.w, z.d, nn) : obox(c, z.w, z.h, z.d, nn), c, z, n: nn };
 }

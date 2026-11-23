@@ -13,7 +13,7 @@ const cat = await loadCatalog();
 let runs = 0, exposed = 0, gasBad = 0, ventBad = 0;
 const out: string[] = [];
 const note = (s: string) => { if (out.length < 30) out.push(s); };
-const BURY: Sys[] = ['water', 'drain', 'heat', 'power'];
+const BURY: Sys[] = ['water', 'drain', 'heat', 'power', 'data'];   // 통신 관(2026-11-19)도 전선관처럼 묻는다
 function judge(tag: string, d: Design, c: Candidate) {
   const m = mepOf(d, c), H = d.room.h, segs = mountWalls(d);
   /** 붙일 벽 면 기준 — 벽 따라 0~1 안에서 면 앞(+)/뒤(−) 거리 */

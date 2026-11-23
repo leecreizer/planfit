@@ -46,6 +46,7 @@
         <button data-mode="surfel"><b>③ 서펠 GI · webgiya</b><small>실시간 간접광 · WebGPU</small></button>
         <button data-mode="hq"><b>④ 실시간 고품질 · SSR</b><small>화면 반사 · 바로 반영 · 무거움</small></button>
         <button data-mode="gpupt"><b>⑤ 경로 추적 · three-gpu-pathtracer</b><small>WebGPU · 절반 해상도 6샘플 + OIDN + FSR</small></button>
+        <button data-mode="sdfgi"><b>⑥ SDF GI · Fast-SDF-AO</b><small>거리장 AO · 간접광 · 라이트맵 없이 실시간 · WebGPU</small></button>
       </div>
       <div id="perf-pop" class="mode-pop" hidden>
         <div class="sun-title">성능 <small>PC 사양에 맞춰 화질 조절</small></div>
@@ -81,7 +82,7 @@
       </div>
       <div id="post-panel" hidden></div>
       <div id="plan-box">
-        <div class="plan-head"><b>평면도</b><small>휠 확대 · 빈 곳 끌어 이동 · 더블클릭 맞춤</small><span class="plan-zoom"><button id="pz-flow" class="on" title="동선 정보 — 작업 삼각형 변 길이 · 통로 폭 · 이동 경로">동선</button><button id="pz-mep" title="설비 — 급수 · 배수 · 전기 · 가스 · 배기 · 난방 (인입점은 끌어 옮기기)">설비</button><button data-pz="in" title="확대">+</button><button data-pz="out" title="축소">−</button><button data-pz="fit" title="방 전체 맞춤">맞춤</button></span></div>
+        <div class="plan-head"><b>평면도</b><small>휠 확대 · 빈 곳 끌어 이동 · 더블클릭 맞춤</small><span class="plan-zoom"><button id="pz-flow" class="on" title="동선 정보 — 작업 삼각형 변 길이 · 통로 폭 · 이동 경로">동선</button><button id="pz-edit" title="도면 편집 — 도면 생성기의 벽 · 공간 · 문 · 창 편집(집 모드). 고친 도면으로 부엌을 다시 만든다" hidden>도면 편집</button><button id="pz-ovl" title="도면 겹쳐 보기 — 가져온 평면도 그림을 반투명으로 겹침(집 모드)" hidden>도면</button><button id="pz-mep" title="설비 — 급수 · 배수 · 전기 · 가스 · 배기 · 난방 (인입점은 끌어 옮기기)">설비</button><button data-pz="in" title="확대">+</button><button data-pz="out" title="축소">−</button><button data-pz="fit" title="방 전체 맞춤">맞춤</button></span></div>
         <div class="plan-resize" title="끌어서 평면도 창 크기 조절"></div>
         <div id="plan"></div>
         <div id="plan-flow" class="plan-flow"></div>
@@ -108,27 +109,21 @@
       <div class="file-bar">
         <button id="f-save" class="btn-mini light" title="설계 파일로 저장 (Ctrl+S) — 공간 · 구조 · 직접 고친 장까지">저장</button>
         <button id="f-open" class="btn-mini light" title="설계 파일 불러오기 (Ctrl+O)">불러오기</button>
+        <button id="f-plan" class="btn-mini light" title="도면 불러오기 — 평면도 그림을 올리면 도면 생성기로 집을 만들고 그 공간에 부엌을 배치합니다">도면 불러오기</button>
+        <label id="f-plan-ai-box" title="켜면 도면의 글자(방 이름 · 치수 숫자)를 AI 로 읽습니다. 기본은 끔 — 방 종류 · 주방 자리를 그림에서 찾습니다. 방이 잘못 나뉘거나 이름이 틀리면 켜고 다시 불러오세요" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="f-plan-ai">AI 읽기</label>
         <button id="f-bom" class="btn-mini light" title="견적 데이터(부품 목록) CSV — 장 원본 ID · 규격 · 도어 · 상판 · 벽 마감 · 가전 · 식탁">견적</button>
         <span class="fb-sep"></span>
         <button id="h-undo" class="btn-mini light" title="되돌리기 (Ctrl+Z)" disabled>↶ 되돌리기</button>
         <button id="h-redo" class="btn-mini light" title="다시 하기 (Ctrl+Y)" disabled>↷ 다시</button>
         <input id="f-input" type="file" accept=".json,application/json" hidden>
+        <input id="f-plan-input" type="file" accept="image/*" hidden>
       </div>
       <section class="ai">
         <div class="ai-head"><b>AI 자동 배치</b><small id="ai-sub"></small><button id="fix-reset" class="btn-mini light" title="옮긴 싱크 · 식기세척기 · 쿡탑 자리를 지우고 자동으로">자리 초기화</button><button id="ai-run" class="btn-mini">다시 배치</button></div>
         <div id="cands"></div>
       </section>
 
-      <h2><i>1</i>공간 크기 <small>안쪽 치수 mm</small></h2>
-      <div class="size3">
-        <label>가로<input id="r-w" type="number" step="10"></label>
-        <label>세로<input id="r-d" type="number" step="10"></label>
-        <label>높이<input id="r-h" type="number" step="10"></label>
-      </div>
-      <div class="mat-label">거실과 이어진 쪽 <small>그 벽을 트고 그쪽에서 본 것이 정면</small></div>
-      <div id="openwall" class="wallpick"></div>
-
-      <h2><i>2</i>공간 구조 <small>장을 어떤 모양으로 놓을지</small></h2>
+      <h2><i>1</i>공간 구조 <small>장을 어떤 모양으로 놓을지</small></h2>
       <div id="layouts" class="cards six"></div>
       <div id="wallpick" class="wallpick" hidden></div>
       <div id="runlen" class="runlen" hidden></div>
@@ -154,25 +149,25 @@
         <div id="mep-rows" class="mep-rows"></div>
       </details>
 
-      <h2><i>3</i>공간 요소 <small>있는 것을 체크 · 화면에서 끌어 옮기고, 누르면 크기 메뉴</small></h2>
+      <h2><i>2</i>공간 요소 <small>있는 것을 체크 · 화면에서 끌어 옮기고, 누르면 크기 메뉴</small></h2>
       <div id="kinds" class="kinds"></div>
 
-      <h2><i>4</i>스타일</h2>
+      <h2><i>3</i>스타일</h2>
       <div id="styles" class="cards three"></div>
       <label class="switch"><input id="pantry" type="checkbox"><span></span>코너 팬트리장 <small id="pantry-sub">코너장 대신 바닥~천장 ㄱ자 수납장</small></label>
 
-      <h2><i>5</i>부엌장 그레이드 <small>그레이드마다 원본 도어 모델</small></h2>
+      <h2><i>4</i>부엌장 그레이드 <small>그레이드마다 원본 도어 모델</small></h2>
       <div id="grades" class="grades"></div>
       <div id="doors" class="swatches"></div>
 
-      <h2><i>6</i>상판 · 벽 타일 · 바닥 · 벽지</h2>
+      <h2><i>5</i>상판 · 벽 타일 · 바닥 · 벽지</h2>
       <div class="mat-label">상판</div><div id="counters" class="swatches small"></div>
       <div class="mat-label">벽 타일</div><div id="tiles" class="swatches small"></div>
       <div class="mat-label">바닥</div><div id="floors" class="swatches small"></div>
       <div class="mat-label">벽지</div><div id="wallps-scope" class="wp-scope"></div><div id="wallps" class="swatches small"></div>
       <div class="mat-label">창밖 풍경 <small>환경맵(HDRI)</small></div><div id="outdoor" class="wallpick"></div>
 
-      <h2><i>7</i>가전 <small>한샘 가전 카탈로그 2026.09 · 규격(W×D×H)</small></h2>
+      <h2><i>6</i>가전 <small>한샘 가전 카탈로그 2026.09 · 규격(W×D×H)</small></h2>
       <div id="appliances" class="apps"></div>
 
     </aside>

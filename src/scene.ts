@@ -18,9 +18,39 @@ import type { RoomObj } from './room3d';
 import { startEmbed, type EmbedKind, type EmbedHandle, type LightPayload } from './render/embed';
 import { createRaster, POST_DEFAULTS, type PostSettings, type Raster, type RasterRenderer } from './render/raster';
 import { IrradianceNode, MeshBasicNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, type WebGPURenderer } from 'three/webgpu';
-import { abs, float, lights, materialLightMap, mix, normalView, normalWorld, positionViewDirection, positionWorld, reference, reflector, smoothstep, step, uniform } from 'three/tsl';
+import { abs, add, float, Fn, interleavedGradientNoise, lights, materialLightMap, mix, normalView, normalWorld, positionViewDirection, positionWorld, reference, reflector, renderGroup, screenCoordinate, smoothstep, step, texture, uniform, vec2, vogelDiskSample } from 'three/tsl';
+
+/** 부드러운 그림자 거르기 — three 기본 PCF 는 그림자 맵 표본 5개를 화면 점마다 돌려 흩뿌린다(IGN). 경계 폭(radius 10 텍셀 ≈ 집 모드 115mm)에 비해
+ *  표본이 적어 경계 띠 전체가 0 · 20 · 40 …% 점으로 찍혔고, 흩뿌린 무늬가 화면에 고정이라 시간 누적(TRAA)으로도 섞이지 않았다
+ *  (사용자 2026-11-20 「이렇게 지저분하게 생기는 원인」 — 창 틈 햇빛 줄의 점박이). 표본을 16개로 — 17단계라 점이 눈에 띄지 않는다 */
+// 16 으로도 창 가장자리로 드는 폭 3cm 햇빛 줄(띠 전체가 경계 · 11cm 번짐)은 결이 보였다 — 32
+const SOFT_TAPS = 32;
+/* eslint-disable @typescript-eslint/no-explicit-any -- TSL 노드 타입이 이 조합(깊이 비교 · 참조 묶음)을 표현하지 못한다 */
+const softPCF = Fn(({ depthTexture, shadowCoord, shadow, depthLayer }: any) => {
+  const ref = reference as any, tex = texture as any, vogel = vogelDiskSample as any, plus = add as any;
+  const mapSize = ref('mapSize', 'vec2', shadow).setGroup(renderGroup);
+  const radius = ref('radius', 'float', shadow).setGroup(renderGroup);
+  const r = radius.mul(vec2(1).div(mapSize).x);
+  const phi = interleavedGradientNoise(screenCoordinate.xy).mul(6.28318530718);
+  const tap = (i: number) => {
+    let t = tex(depthTexture, shadowCoord.xy.add(vogel(i, SOFT_TAPS, phi).mul(r)));
+    if (depthTexture.isArrayTexture) t = t.depth(depthLayer);
+    return t.compare(shadowCoord.z);
+  };
+  let sum = tap(0);
+  for (let i = 1; i < SOFT_TAPS; i++) sum = plus(sum, tap(i));
+  return sum.mul(1 / SOFT_TAPS);
+});
+/* eslint-enable @typescript-eslint/no-explicit-any */
+/** 그림자에 부드러운 거르기를 단다(한 번만 — 바꾸면 셰이더를 다시 만든다) */
+function softShadow(s: THREE.LightShadow) {
+  const x = s as THREE.LightShadow & { filterNode?: unknown };
+  if (x.filterNode !== softPCF) x.filterNode = softPCF;
+}
 import { COUNTER_TOP } from './kitchen3d';
-import { bakeSpaceAO, cancelSpaceAO, clearSpaceAO, provisionalSpaceAO, setKitchenLM, spaceAOTexture, SPACE_FLAG, type LightIn, type SpaceAvg } from './render/spaceao';
+import { bakeSpaceAO, cancelSpaceAO, clearSpaceAO, provisionalSpaceAO, setKitchenLM, spaceAOTexture, spaceStagesLeft, SPACE_FLAG, type LightIn, type SpaceAvg } from './render/spaceao';
+import { houseInsideBoxes } from './houseScene';
+import { houseLamps } from './houseLights';
 import { disposeTree, isShared, shared } from './dispose';
 type GPT = typeof import('./render/gpupt');
 let gpt: GPT | null = null;
@@ -29,7 +59,7 @@ const loadGpt = () => import('./render/gpupt').then((m) => (gpt = m));
 /* 실사 렌더 — 붙박이장 플래너와 같은 3방식. ① MuTracer = 같은 three 장면을 경로 추적(별도 캔버스, 바뀐 것 자동 반영)
  * ② 라이트맵 굽기 · ③ 서펠 GI = 시험 앱 임베드 빌드(public/engines)를 iframe 으로 띄우고 장면을 GLB 로 넘긴다 */
 /** hq = 실시간 + 화면 반사(SSR) · 접촉 그림자(SSS) · gpupt = ⑤ three-gpu-pathtracer(WebGPU, 같은 캔버스) */
-export type RenderMode = 'raster' | 'hq' | 'mutracer' | 'gpupt' | 'bake' | 'surfel';
+export type RenderMode = 'raster' | 'hq' | 'mutracer' | 'gpupt' | 'bake' | 'surfel' | 'sdfgi';
 type MtMod = typeof import('./render/mutracer');
 let mt: MtMod | null = null, mtLoading: Promise<MtMod> | null = null;
 const loadMt = () => mtLoading ??= import('./render/mutracer').then((m) => { mt = m; m.setMutracerExposure(1.15); return m; });
@@ -84,7 +114,7 @@ export const QUALITY_TIERS: Record<Quality, { label: string; dpr: number; shadow
   mid: { label: '보통', dpr: 1.25, shadow: 2048, lampShadow: 2048, lightmap: { cell: 0.05, bounce: 16 }, post: { ssgi: true, aoKind: 'both', quality: 'mid', giRes: 'half', denoise: true, traa: true, bloom: true, ssr: false, floorRefl: POST_DEFAULTS.floorRefl, counterRefl: 0 } },
   // 저사양(인텔 내장 노트북 등) — 화면 간접광 · 그늘을 끄고 구운 그늘(라이트맵 · 공간 AO)에 맡긴다. 화면 GTAO 그늘만 켜는 예전 방식이 실측에서 오히려 더 비쌌다
   //   (같은 시점 GPU 3.0 → 2.5ms, 2026-11-11). 반사 · 빛 번짐 · 노이즈 제거 끔
-  low: { label: '저사양', dpr: 1, shadow: 2048, lampShadow: 1024, lightmap: { cell: 0.08, bounce: 10 }, post: { ssgi: false, aoKind: 'both', quality: 'low', denoise: false, traa: true, bloom: false, ssr: false, floorRefl: 0, counterRefl: 0 } },
+  low: { label: '저사양', dpr: 1, shadow: 2048, lampShadow: 1024, lightmap: { cell: 0.08, bounce: 16 }, post: { ssgi: false, aoKind: 'both', quality: 'low', denoise: false, traa: true, bloom: false, ssr: false, floorRefl: 0, counterRefl: 0 } },
 };
 /** 화면에서만 숨기는 층 — 카메라 쪽 벽 · 위에서 본 천장. 그림자 · 실내 환경맵 · 라이트맵에는 그대로 남아 빛이 벽 · 천장을 뚫지 않는다 */
 const HIDE_LAYER = 1;
@@ -838,10 +868,12 @@ export class Stage {
     // 회전 · 기울기(비추는 방향)와 등기구 자리
     for (let i = 0; i < LAMP_COUNT; i++) this.setLamp(i, lampSpot(d, i), d.room.h);
     // 공간 면(벽 · 바닥 · 천장) 표시 — 금속성 1/255. 라이트맵이 덮는 자리엔 화면 그늘 · 간접광을 겹치지 않는다(raster.ts)
-    r.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && /^(floor|living-floor|ceiling|wall-)/.test(m.name)) for (const mt0 of [m.material].flat() as THREE.MeshStandardMaterial[]) if (!mt0.metalness) mt0.metalness = SPACE_FLAG; });
+    r.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && /^(floor|living-floor|ceiling|wall-|house-floor|house-wall)/.test(m.name)) for (const mt0 of [m.material].flat() as THREE.MeshStandardMaterial[]) if (!mt0.metalness) mt0.metalness = SPACE_FLAG; });
     // 벽 그림자는 빛 쪽 면(바깥면)으로 — three 기본(뒷면 = 실내 쪽 면)이면 벽 · 바닥 · 벽끼리 만나는 모서리에서 그림자 보정(바이어스)만큼
-    // 그림자가 밀려 실내에 가는 빛줄이 샜다(닫힌 방 시험 — 해만 켜도 모서리 · 바닥 경계가 밝아짐). 붙박이장 플래너와 같은 처리
-    r.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && /^wall-/.test(m.name)) for (const mt0 of [m.material].flat()) if (mt0.shadowSide !== THREE.FrontSide) { mt0.shadowSide = THREE.FrontSide; mt0.needsUpdate = true; } });
+    // 그림자가 밀려 실내에 가는 빛줄이 샜다(닫힌 방 시험 — 해만 켜도 모서리 · 바닥 경계가 밝아짐). 붙박이장 플래너와 같은 처리.
+    //   집 벽(house-wall · house-out · house-solid)도 — 이름이 달라 빠져 있어, 낮은 해가 벽 모서리 틈으로 들어와 창 없는 벽 밑에 긴 햇빛 줄이 생겼다
+    //   (사용자 2026-11-23 「햇빛이 이상하게 맺히는데 왜 전혀 다른곳에 생기지?」 — 바깥면으로 바꾸면 줄이 사라지고 창 햇빛은 그대로)
+    r.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && /^(wall-|house-(wall|out|solid))/.test(m.name)) for (const mt0 of [m.material].flat()) if (mt0.shadowSide !== THREE.FrontSide) { mt0.shadowSide = THREE.FrontSide; mt0.needsUpdate = true; } });
     this.design = d;
     // 새 방 공간 면 — 앞 라이트맵의 면별 평균 밝기로 바로 단다. 예전엔 굽는 몇 초 동안 라이트맵 없이(다른 빛으로) 보였다가 다 구우면 확 바뀌어 깜빡였다
     //   (사용자 2026-11-10). 다 구우면 bakeAO 가 'fade' 로 이어받아 LM_FADE_MS 에 걸쳐 라이트맵으로
@@ -1063,6 +1095,7 @@ export class Stage {
       this.scene.environment = this.envRT.texture;
     }
     this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV;
+    this.lmEnvSync();
     if (sel) sel.visible = true;
   }
 
@@ -1083,13 +1116,15 @@ export class Stage {
     b.min.y = -0.01; b.max.y = h + 0.01; b.expandByScalar(0.01);
     return b;
   }
+  /** 라이트맵을 구울 안쪽 — 집 모드는 집 안 전체(바닥이 깔린 사각형들), 아니면 부엌 + 거실 상자 */
+  private insideBoxes(): THREE.Box3 | THREE.Box3[] { return (this.design && houseInsideBoxes(this.design)) ?? this.insideBox(); }
   /** 공간 라이트맵 조명 — 해 · 창(유리 묶음 바깥면에서 하늘빛). 실시간 조명 값 그대로(해 = lux, 창 = nit) */
   private lightIn(): LightIn {
     this.scene.updateMatrixWorld(true);
     const V = () => new THREE.Vector3();
     const sunDir = this.sun.position.clone().sub(this.sun.target.position).normalize();
     const rgb = (c: THREE.Color, k: number) => [c.r * k, c.g * k, c.b * k];
-    const inside = this.insideBox(), mid = inside.getCenter(V());
+    const inside = this.insideBox(), mid = inside.getCenter(V()), hb = this.design ? houseInsideBoxes(this.design) : null;
     // 창 — 유리를 평면(얇은 축 · 15cm)으로 묶어 상자 하나씩. 바깥면 2cm 밖에서 빛이 들어온다(창틀이 가린다). 거실 창도 — 트인 곳으로 부엌까지 들어온다
     const groups = new Map<string, THREE.Box3>();
     this.room?.group.traverse((o) => {
@@ -1107,6 +1142,8 @@ export class Stage {
     for (const [k, b] of groups) {
       const ax = +k.split('|')[0], c = b.getCenter(V()), s = b.getSize(V());
       const n = V(); n.setComponent(ax, Math.sign(mid.getComponent(ax) - c.getComponent(ax)) || 1);
+      // 집 모드 — 창의 안쪽은 「부엌 가운데 쪽」이 아니라 집 안(바닥이 깔린 곳) 쪽이다(다른 방 창 · 꺾인 집). 창 가운데에서 양쪽 0.4m 를 찔러 본다
+      if (hb) { const pr = c.clone(); pr.y = 0.5; const tst = (sg: number) => { pr.setComponent(ax, c.getComponent(ax) + sg * 0.4); return hb.some((bx) => bx.containsPoint(pr)); }; const ip = tst(1), im = tst(-1); if (ip !== im) n.setComponent(ax, ip ? 1 : -1); }
       c.setComponent(ax, (n.getComponent(ax) > 0 ? b.min : b.max).getComponent(ax) - n.getComponent(ax) * 0.02);
       const ua = (ax + 1) % 3, va = (ax + 2) % 3, u = V(), v = V();
       u.setComponent(ua, s.getComponent(ua) / 2); v.setComponent(va, s.getComponent(va) / 2);
@@ -1119,6 +1156,14 @@ export class Stage {
       const p = l.getWorldPosition(V()), dd = l.target.getWorldPosition(V()).sub(p).normalize();
       spots.push({ p: p.toArray(), d: dd.toArray(), cosO: Math.cos(l.angle), cosI: Math.cos(l.angle * (1 - l.penumbra)), rgb: rgb(l.color, l.intensity), bake: !l.castShadow || !!l.userData.main });
     });
+    // 집 조명(방마다 메인 · 복도 다운라이트 — houseLights) — 라이트맵에만 굽는다(실시간 조명이 아니다). 세기 · 색은 부엌 조명과 같은 기준(실내 조명 패널)
+    if (this.design?.house && this.roomCfg.lamp > 0) {
+      const col = kelvinColor(this.roomCfg.kelvin).multiply(new THREE.Color(this.roomCfg.lampColor ?? '#ffffff')), H = this.design.room.h * S - 0.02;
+      for (const l of houseLamps(this.design)) {
+        const main = l.kind === 'main', a = main ? 1.1 : 0.75, pen = main ? 0.7 : 0.6;
+        spots.push({ p: [l.x * S, H, l.z * S], d: [0, -1, 0], cosO: Math.cos(a), cosI: Math.cos(a * (1 - pen)), rgb: rgb(col, (main ? MAIN_CD : DOWNLIGHT_CD) * this.roomCfg.lamp), bake: true });
+      }
+    }
     return { sunDir: sunDir.toArray(), sunRgb: rgb(this.sun.color, this.sun.intensity), spots, wins };
   }
   /** 공간 라이트맵을 재질에 — 공간 재질마다 라이트맵을 단 사본(원래 재질은 그대로: 실사 · 굽기 · 서펠이 원본을 쓴다).
@@ -1182,13 +1227,28 @@ export class Stage {
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
     // 방의 나머지 면도 — 걸레받이 · 창틀 · 문틀 · 몰딩(벽 · 바닥 · 천장은 spaceao 가 따로 받는다). 예전엔 빠져 라이트맵 보기에서 회색이었다
     //   (사용자 2026-11-17 「벽하고 걸레받이는 해야하지 않아?」)
-    const SHELL = /^(room-shell|floor|living-floor|ceiling|curtain-box|wall-|roof-shadow)/;
+    const kBox = this.design?.house ? this.insideBox().expandByScalar(0.4) : null, wp = new THREE.Vector3();
+    const SHELL = /^(room-shell|floor|living-floor|ceiling|curtain-box|wall-|roof-shadow|house-)/;   // house- = 집 모드 벽 · 바닥 · 바탕(방별 면은 spaceao 가 받고, 나머지는 받지 않는다)
     for (const root of [this.room?.group, this.kitchen]) root?.updateMatrixWorld(true);
     const visit = (o: THREE.Object3D) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh || !m.geometry?.getAttribute('position')) return;
       if (SHELL.test(m.name)) return;
       for (let p: THREE.Object3D | null = m; p; p = p.parent) if (!p.visible) return;
+      // 집 모드 — 집 3D 의 문 · 창 · 설비 모델은 주방(엔진 방 상자, 둘레 0.4m) 것만 받는다. 집 전체 문틀 · 창틀 240여 개가 표본의 절반을 넘겼다(2026-11-19 실측 50만 중)
+      // 집 모드 — 집 3D 의 문 · 창호는 집 전체 것을 받는다(사용자 2026-11-19 「도어랑 창호도 라이트맵 만들어」). 주방(엔진 방 상자, 둘레 0.4m) 밖 것은 성기게(lmCoarse):
+      //   집 전체 문틀 · 창틀 240여 개를 주방과 같은 칸으로 구우면 표본의 절반을 넘겼다(2026-11-19 실측 50만 중 21만). 설비 모델(에어컨 · 패널)은 주방 것만
+      if (kBox) {
+        let hp: THREE.Object3D | null = m; while (hp && hp.name !== 'house' && hp.name !== 'house-devices') hp = hp.parent;
+        if (hp) {
+          m.getWorldPosition(wp);
+          const far = !kBox.containsPoint(wp);
+          if (far && hp.name !== 'house') return;
+          // 주방 밖 문 · 창호도 같은 칸으로(예전엔 성기게 — 긴 쪽 8칸 · 2배 칸이라 벽과 만나는 테두리가 계단처럼 고르지 않았다, 사용자 2026-11-20).
+          //   굽는 시간은 「먼 곳」(lmFar)으로 두어 빛 · 형상이 같으면 앞서 구운 값을 다시 쓴다
+          m.userData.lmCoarse = undefined; m.userData.lmCell = undefined; m.userData.lmFar = far || undefined;
+        }
+      }
       if (/^(edge-lines|contact-shadow|lamp-fixture|lamp-glow|window-glass)$/.test(m.name)) return;
       const mm = this.ghostOrig.get(m) ?? m.material;
       if (Array.isArray(mm)) return;
@@ -1218,6 +1278,27 @@ export class Stage {
   private static readonly LM_FADE_MS = 1000;
   private static readonly LM_KEYS = ['color', 'map', 'roughness', 'roughnessMap', 'metalness', 'metalnessMap', 'normalMap', 'normalScale', 'bumpMap', 'bumpScale', 'emissive', 'emissiveMap',
     'emissiveIntensity', 'side', 'shadowSide', 'clearcoat', 'clearcoatRoughness', 'polygonOffset', 'polygonOffsetFactor', 'polygonOffsetUnits', 'colorWrite', 'depthWrite'] as const;
+  /** 라이트맵 면의 환경광 — 장면 환경광(실내 환경맵)의 이 비율만. 환경맵은 방 한 점(부엌 가운데)에서 찍은 빛이라 가림이 없다: 복도 끝 · 방 안쪽 벽도
+   *  밝은 방을 마주 본 것처럼 받아 그늘이 빛이 새듯 밝아졌다. 튄 빛은 라이트맵이 가림까지 담았으니 환경광은 반사 기운만 조금 남긴다.
+   *  주의: three 노드 재질은 재질에 envMap 이 없으면 envMapIntensity 를 무시하고 장면 environmentIntensity 를 쓴다(MaterialProperties materialEnvIntensity) —
+   *  예전엔 사본에 0.25 를 넣었지만 먹지 않아 라이트맵 면이 장면 환경광을 100% 받았다(사용자 2026-11-19 「라이트맵으로 공간감이 나와야 되는데 적용이 안되고 있어」).
+   *  그래서 사본에 장면 환경맵을 직접 달고(그러면 재질 세기가 먹는다) 세기를 장면 세기 × 비율로 맞춘다 */
+  static LM_ENV = 0.1;
+  private lmEnvSync() {
+    const env = this.scene.environment, k = this.scene.environmentIntensity;
+    for (const c of this.lmMats.values()) {
+      const mt = c as THREE.MeshStandardMaterial, want = env as THREE.Texture | null;
+      if (mt.envMap !== want) { mt.envMap = want; mt.needsUpdate = true; }
+      mt.envMapIntensity = ((mt.userData.lmEnvK as number | undefined) ?? Stage.LM_ENV) * k;
+    }
+    // 라이트맵만 보기 재질 — 환경광 없이(장면 환경맵을 달고 세기 0)
+    for (const v of this.viewMats.values()) { const mt = v as THREE.MeshStandardMaterial; if (!mt.lightMap) continue; if (mt.envMap !== env) { mt.envMap = env as THREE.Texture | null; mt.needsUpdate = true; } mt.envMapIntensity = 0; }
+    // 빛 탐침 사본 — 그 자리 밝기 비만큼(probeLight)
+    for (const pm of this.probeMats.values()) {
+      if (pm.envMap !== env) { pm.envMap = env as THREE.Texture | null; pm.needsUpdate = true; }
+      pm.envMapIntensity = (pm.userData.probeEnv as number) * (pm.userData.probeK as number) * k;
+    }
+  }
   /** how — set: 바로 · prov: 굽는 동안 면별 평균(avg) · fade: 평균에서 이번 라이트맵으로 서서히 */
   private shellLightmap(meshes: THREE.Mesh[], tex: THREE.Texture | null, avg?: SpaceAvg, how: 'set' | 'prov' | 'fade' | 'keep' = 'set') { this.unghosted(() => this.shellLightmapNow(meshes, tex, avg, how)); }
   private shellLightmapNow(meshes: THREE.Mesh[], tex: THREE.Texture | null, avg?: SpaceAvg, how: 'set' | 'prov' | 'fade' | 'keep' = 'set') {
@@ -1226,7 +1307,7 @@ export class Stage {
     this.invalidate();
     // 상판 반사 사본이면 그 밑(라이트맵 사본 또는 원래 재질)부터
     const under = (mt: THREE.Material) => this.counterOrig(mt) ?? mt;
-    if (!tex) { for (const m of meshes) { const o = origOf.get(under(m.material as THREE.Material)); if (o) m.material = o; } this.envDirty = true; this.applyFloorReflection(); this.applyCounterReflection(); return; }
+    if (!tex) { this.probeClear(); for (const m of meshes) { const o = origOf.get(under(m.material as THREE.Material)); if (o) m.material = o; } this.envDirty = true; this.applyFloorReflection(); this.applyCounterReflection(); return; }
     let ls: ReturnType<typeof lights> | null = null;
     if (this.raster.kind === 'webgpu') {
       // 다운라이트 · 메인 조명은 뺀다 — 라이트맵에 그림자째 구웠다
@@ -1253,12 +1334,13 @@ export class Stage {
       if (ls) (c as unknown as MeshPhysicalNodeMaterial).lightsNode = ls;
       // 부엌 장 사본 — 화면 그늘 · 간접광을 겹치지 않게 공간과 같은 표시(금속성 1/255, 금속성이 거의 0 인 재질만). 옛 부엌을 놓을 때 같이 놓이지 않게(shared)
       if (m.userData.lmK) { if (made.has(c)) { shared(c); this.lmK.add(c); } if ((orig.metalness ?? 0) < 0.02) c.metalness = SPACE_FLAG; }
-      c.envMapIntensity = (orig.envMapIntensity ?? 1) * 0.25;
+      c.userData.lmEnvK = (orig.envMapIntensity ?? 1) * Stage.LM_ENV;   // 환경광 세기는 lmEnvSync 가(장면 환경맵 · 세기를 따라)
       const fresh = !c.lightMap;
       c.lightMap = tex; c.lightMapIntensity = this.raster.post.spaceLMStr ?? 1;
       if (fresh) c.needsUpdate = true;
       m.material = c;
     }
+    this.lmEnvSync();
     // 섞는 시작점(평균) — 서서히 바꿀 땐 굽는 동안 단 평균을 그대로 둔다(새로 만든 사본만 이번 평균)
     for (const [c, a] of acc) if (how !== 'fade' || made.has(c)) (this.lmAvg.get(c)?.value as THREE.Color | undefined)?.setRGB(a[0] / a[3], a[1] / a[3], a[2] / a[3]);
     if (how === 'prov') { this.lmFade.value = 0; this.lmFadeAt = 0; }
@@ -1267,23 +1349,133 @@ export class Stage {
     this.envDirty = true;
     this.applyFloorReflection();     // 라이트맵 사본 바닥에 반사를 다시 얹는다
     this.applyCounterReflection();   // 라이트맵 사본 상판에 반사를 다시 얹는다(반사가 켜져 있으면)
+    if (tex === spaceAOTexture().tex && !spaceStagesLeft()) void this.probeLight();   // 다 구운 라이트맵일 때만(굽는 동안 다는 자리 텍스처 · 나눠 굽기 중간 단계 말고)
+  }
+  /* ───────── 빛 탐침 — 라이트맵을 받지 않는 물체(상품 모델 · 설비 · 문 손잡이 · 경첩 · 현관문 틀 등)의 환경광.
+   *  환경광(환경맵)은 부엌 가운데 한 점에서 찍은 빛이라, 그 물체가 집 어디에 있든 그 밝기를 그대로 받았다 — 어두운 방 · 복도 구석의 설비 · 문 손잡이가
+   *  주변 벽(라이트맵)보다 떠 보였다(사용자 2026-11-20 「라이트맵 적용이 안되는 영역도 체크해 … 상품들도 체크해」).
+   *  구운 라이트맵에서 그 자리 밝기를 잰다: 물체 가운데서 사방 48 방향으로 공간 면(벽 · 바닥 · 천장)을 맞혀 구운 조도 평균 → 환경맵을 찍은 자리에서 같은 방법으로 잰
+   *  값과의 비(0.06 ~ 1.3)만큼 그 물체의 환경광을 줄인다. 같은 재질 · 같은 비(¼ 단계)는 사본 하나 ───────── */
+  private probed = new Set<THREE.Mesh>();
+  private probeMats = new Map<string, THREE.MeshStandardMaterial>();
+  private probeClear() {
+    for (const m of this.probed) { const o = m.userData.probeOrig as THREE.Material | undefined; if (o) m.material = o; delete m.userData.probeOrig; }
+    this.probed.clear();
+    for (const pm of this.probeMats.values()) pm.dispose();   // 사본만(텍스처는 원래 재질 것 — 남긴다)
+    this.probeMats.clear();
+  }
+  private probeSeq = 0;
+  /** 재는 데 집 한 채 0.8~1.4초(광선 48 × 자리 100~170) — 화면이 멈추지 않게 12ms 씩 나눠 잰다. 다 재면 한 번에 바꾼다 */
+  private async probeLight() {
+    const cur = spaceAOTexture(), my = ++this.probeSeq;
+    if (!cur.base || !cur.lamp || !cur.tex) { this.probeClear(); return; }
+    const t0 = performance.now();
+    const W = cur.tex.image.width as number, H = cur.tex.image.height as number, base = cur.base, lamp = cur.lamp;
+    const lmv = (u: number, v: number) => {
+      const x = u * W - 0.5, y = v * H - 0.5, x0 = Math.max(0, Math.min(W - 1, Math.floor(x))), y0 = Math.max(0, Math.min(H - 1, Math.floor(y)));
+      const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = Math.min(1, Math.max(0, x - x0)), fy = Math.min(1, Math.max(0, y - y0));
+      const s = (xx: number, yy: number) => { const i = (yy * W + xx) * 3; return (base[i] + base[i + 1] + base[i + 2] + lamp[i] + lamp[i + 1] + lamp[i + 2]) / 3; };
+      return (s(x0, y0) * (1 - fx) + s(x1, y0) * fx) * (1 - fy) + (s(x0, y1) * (1 - fx) + s(x1, y1) * fx) * fy;
+    };
+    const live = (o: THREE.Object3D) => { let p = o; while (p.parent) p = p.parent; return p === this.scene; };
+    const shell = cur.meshes.filter((m) => !m.userData.lmK && live(m));
+    const N = 48, dirs: THREE.Vector3[] = [];
+    for (let i = 0; i < N; i++) { const y = 1 - (2 * (i + 0.5)) / N, r = Math.sqrt(1 - y * y), a = i * 2.399963; dirs.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r)); }
+    const rc = new THREE.Raycaster(); rc.far = 30;
+    const irr = (p: THREE.Vector3) => {
+      let s = 0;
+      for (const d of dirs) { rc.set(p, d); const h = rc.intersectObjects(shell, false)[0]; if (h?.uv1) s += lmv(h.uv1.x, h.uv1.y); }
+      return s / N;
+    };
+    // 대상 — 라이트맵이 없는 보이는 물체(이미 탐침 사본이면 원래 재질 기준)
+    const c = new THREE.Vector3(), bb = new THREE.Box3();
+    const roots = [this.room?.group, this.kitchen].filter(Boolean) as THREE.Object3D[];
+    const shown = (o: THREE.Object3D) => { for (let p: THREE.Object3D | null = o; p; p = p.parent) if (!p.visible) return false; return true; };
+    const todo: { m: THREE.Mesh; mt: THREE.MeshStandardMaterial; key: string; p: THREE.Vector3 }[] = [];
+    for (const r of roots) r.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material) || !shown(m) || /^(roof-shadow|edge-lines|house-cap|house-out|house-solid|house-base)$/.test(m.name)) return;
+      const mt = ((m.userData.probeOrig as THREE.Material | undefined) ?? m.material) as THREE.MeshStandardMaterial & { transmission?: number; isMeshStandardMaterial?: boolean };
+      if (!mt.isMeshStandardMaterial || mt.lightMap || (mt.transmission ?? 0) > 0 || (mt.transparent && mt.opacity < 0.5)) return;
+      if (mt.emissiveIntensity > 0 && mt.emissive && mt.emissive.getHex() !== 0) return;   // 조명 기구의 빛나는 면
+      bb.setFromObject(m).getCenter(c);
+      todo.push({ m, mt, key: `${Math.round(c.x / 0.3)},${Math.round(c.y / 0.3)},${Math.round(c.z / 0.3)}`, p: c.clone() });
+    });
+    const cells = new Map<string, number>();
+    let e0 = 0, tick = performance.now();
+    const step = async () => { if (performance.now() - tick > 12) { await new Promise((r) => requestAnimationFrame(() => r(0))); tick = performance.now(); } return my === this.probeSeq && cur.tex === spaceAOTexture().tex; };
+    e0 = Math.max(1e-4, irr(this.envCam.position));
+    for (const t of todo) {
+      if (!cells.has(t.key)) { cells.set(t.key, irr(t.p)); if (!(await step())) return; }
+    }
+    // 다 쟀다 — 한 번에 바꾼다
+    this.probeClear();
+    let n = 0;
+    for (const { m, mt, key } of todo) {
+      if (!live(m)) continue;
+      const k = 2 ** (Math.round(Math.log2(THREE.MathUtils.clamp(cells.get(key)! / e0, 0.06, 1.3)) * 4) / 4);
+      if (Math.abs(k - 1) < 0.05) continue;
+      const ck = mt.uuid + '|' + k;
+      let pm = this.probeMats.get(ck);
+      if (!pm) { pm = mt.clone(); pm.userData.probeK = k; pm.userData.probeEnv = mt.envMapIntensity ?? 1; this.probeMats.set(ck, pm); }
+      m.userData.probeOrig = mt; m.material = pm; this.probed.add(m); n++;
+    }
+    this.lmEnvSync(); this.invalidate();
+    console.info(`[빛 탐침] 물체 ${n}개 · 자리 ${cells.size}곳 · 기준 조도 ${e0.toFixed(3)} · ${Math.round(performance.now() - t0)}ms`);
   }
   /** 공간 라이트맵 다시 굽기 — 0.6초 모아서(끌기 · 연속 변경 중엔 미룬다). 실시간 화면에서만.
    *  한 번에 하나씩 — 굽기(3~6초) 중에 다음 굽기가 시작되면 같은 작업자들의 응답 받는 곳을 덮어써 앞 굽기가 오류로 끝났다
    *  (되돌리기를 빠르게 이어 누를 때 실측 2026-11-06). 앞 굽기가 끝난 뒤 그때의 방으로 굽는다 */
   private aoTimer = 0;
   private aoRun: Promise<unknown> = Promise.resolve();
+  /** 굽기 미루기 — 도면 불러오기의 3D 생성 애니메이션 동안(바닥은 숨어 있고 벽은 솟는 중이라 그대로 구우면 바닥 · 덜 솟은 벽이 빠지고 눌린 벽이 구워진다). 풀면 바로 굽기를 건다 */
+  private bakeHeld = false;
+  /** 생성 애니메이션이 거는 「완성 모습으로 잠깐」(buildAnim) — 있으면 굽기가 형상을 읽을 때 쓴다 */
+  buildFinal?: <T>(fn: () => T) => T;
+  /** 도면 불러오기의 생성 애니메이션 중인가 — 그동안은 프레임마다 화면을 읽는 진단 기록(main 공간 변경 기록)도 쉰다 */
+  get building() { return this.bakeHeld; }
+  /** 시험 도구용 — 지금 공간 라이트맵(조도 값 · 받는 면) */
+  spaceLM() { return spaceAOTexture(); }
+  holdBake(on: boolean) { this.bakeHeld = on; if (on) { clearTimeout(this.aoTimer); cancelSpaceAO(); } else this.scheduleSpaceAO(); }
+  /** 숨겨 둔 묶음의 셰이더 · 파이프라인을 미리 준비한다 — 처음 그릴 때 한꺼번에 만들면 그 프레임이 몇 초 멈춘다(도면 불러오기에서 미리 보기 → 본 장면으로 바꿀 때 3초, 2026-11-19 실측).
+   *  three 의 compileAsync 는 부른 순간(동기) 보이는 물체를 훑고 준비는 뒤에서 한다 — 그 순간만 보이게 했다가 되돌린다(그사이 그려지지 않는다). 못 하면 그냥 넘어간다 */
+  async precompile(objs: (THREE.Object3D | undefined | null)[], maxMs = 8000): Promise<void> {
+    const r = this.renderer as unknown as { compileAsync?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => Promise<unknown> };
+    if (typeof r.compileAsync !== 'function') return;
+    const ps: Promise<unknown>[] = [];
+    for (const o of objs) {
+      if (!o) continue;
+      const v = o.visible; o.visible = true;
+      try { ps.push(Promise.resolve(r.compileAsync(o, this.camera, this.scene)).catch(() => undefined)); } catch { /* 준비 못 해도 그리기는 된다 */ }
+      o.visible = v;
+    }
+    await Promise.race([Promise.all(ps), new Promise((ok) => setTimeout(ok, maxMs))]);
+  }
   scheduleSpaceAO() {
     clearTimeout(this.aoTimer);
+    if (this.bakeHeld) return;
     if (this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
     this.aoTimer = window.setTimeout(() => { this.aoRun = this.aoRun.then(() => this.bakeAO()); }, 600);
   }
   private async bakeAO() {
-    if (this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
+    if (this.bakeHeld || this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
     try {
       // 성능 단계 — 저사양은 성긴 판(텍셀 80mm · 튄 빛 광선 10): 굽는 시간이 4코어 노트북에서 몇 배 준다
-      const info = await bakeSpaceAO(this.room.group, this.kitchen ? [this.kitchen] : [], this.lightIn(), this.insideBox(), (ms, tex, avg, fade) => this.shellLightmap(ms, tex, avg, fade ? 'fade' : 'set'), (ms) => this.shellLightmap(ms, null), QUALITY_TIERS[this.quality].lightmap, this.kitchenReceivers());
-      if (info) { console.info('[공간 라이트맵]', info); this.envDirty = true; this.invalidate(); }
+      // 나눠 굽기 — 아직 구운 적 없는 먼 공간이 있으면 주방 공간부터 공간 순위대로 단계마다 굽고 입힌다(spaceao stageLeft).
+      //   단계 사이에 다른 굽기가 걸리면(편집 · 방 바꿈) 그 굽기가 번호(seq)를 올려 이 단계는 null 로 끝난다
+      for (let stage = 0; ; stage++) {
+        if (this.bakeHeld || this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
+        // 생성 애니메이션 중이면 형상을 읽는 순간(굽기의 동기 부분 — 첫 작업자 계산 전)만 완성 모습으로(buildAnim buildFinal)
+        const room = this.room.group;
+        // 굽기 품질은 화면 성능 단계와 따로 — 굽기는 CPU 작업자가 하므로 코어가 넉넉하면(8 이상) 늘 고품질로. 화면이 버벅여 저사양이 된 PC 에서
+        //   라이트맵까지 성긴 판(80mm · 광선 16)으로 구워 얼룩 · 뭉갠 모서리가 났다(사용자 2026-11-23 「라이트맵 퀄리티가 너무 떨어지는데?」)
+        const lmq = (navigator.hardwareConcurrency || 4) >= 8 ? QUALITY_TIERS.high.lightmap : QUALITY_TIERS[this.quality].lightmap;
+        const run = () => bakeSpaceAO(room, this.kitchen ? [this.kitchen] : [], this.lightIn(), this.insideBoxes(), (ms, tex, avg, fade) => this.shellLightmap(ms, tex, avg, fade ? 'fade' : 'set'), (ms) => this.shellLightmap(ms, null), lmq, this.kitchenReceivers(), { stage });
+        const info = await (this.buildFinal ? this.buildFinal(run) : run());
+        if (!info) return;
+        console.info('[공간 라이트맵]', info); this.envDirty = true; this.invalidate();
+        if (!spaceStagesLeft()) return;
+      }
     } catch (e) { console.warn('[라이트맵] 실패', e); }
   }
 
@@ -1300,10 +1492,19 @@ export class Stage {
     this.sun.position.copy(this.sun.target.position).add(new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)).multiplyScalar(12));
     this.sun.intensity = intensity;
     this.sun.color.copy(kelvinColor(kelvin));
-    (this.sun.shadow as THREE.LightShadow & { intensity?: number }).intensity = Math.min(1, this.shadowCfg.strength / 1);
+    this.applyShadowStrength();
     this.sun.shadow.radius = this.shadowCfg.soft;
+    softShadow(this.sun.shadow);
     this.envDirty = true; this.scheduleSpaceAO?.();
-    for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow) { (l.shadow as THREE.LightShadow & { intensity?: number }).intensity = Math.min(1, this.shadowCfg.strength); l.shadow.radius = this.shadowCfg.soft; } }
+    for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow) { l.shadow.radius = this.shadowCfg.soft; softShadow(l.shadow); } }
+  }
+  /** 그림자 세기 — 공간 라이트맵이 켜진 실시간 화면에서는 1(그림자 속에 해 · 조명이 새지 않게). 세기 0.8 이면 그림자 속에도 직사광의 20% 가 들어,
+   *  집 모드의 복도 끝 · 방 안쪽처럼 햇빛이 닿을 수 없는 벽이 라이트맵 빛(0.03)의 30배로 밝아졌다(사용자 2026-11-19 「그림자로 어둡게 나와야하는 부분이 빛이 세어나오듯」).
+   *  그림자 속 빛은 라이트맵(튄 빛 · 하늘빛)이 가림까지 담고 있으니 그림자를 덜 어둡게 할 까닭이 없다. 라이트맵이 꺼진 화면에서는 사용자 설정(그림자 세기) 그대로 */
+  private applyShadowStrength() {
+    const lm = this.mode === 'raster' && this.raster.kind === 'webgpu' && !!this.raster.post.spaceAO, k = lm ? 1 : Math.min(1, this.shadowCfg.strength);
+    (this.sun.shadow as THREE.LightShadow & { intensity?: number }).intensity = k;
+    for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow) (l.shadow as THREE.LightShadow & { intensity?: number }).intensity = k; }
   }
   private applyRoom() {
     const { sky, lamp, kelvin, env, exposure, ceiling } = this.roomCfg;
@@ -1322,7 +1523,7 @@ export class Stage {
     if (this.scene.background && (this.scene.background as THREE.Texture).isTexture) this.scene.backgroundIntensity = 0.9 * this.skyK * this.outsideGain;
     // 반구 보조광도 환경광과 같이 — 밤 · 해질녘에 보조광만 그대로 남아 하얗게 떴다
     this.hemi.intensity = 0;   // 붙박이장 플래너엔 반구 보조광이 없다 — 실내 환경맵 · 라이트맵이 대신
-    if (this.mode === 'raster') this.scene.environmentIntensity = env * RASTER_ENV;
+    if (this.mode === 'raster') { this.scene.environmentIntensity = env * RASTER_ENV; this.lmEnvSync(); }
     else if (this.rasterEnv) this.rasterEnv.intensity = env;
     this.renderer.toneMappingExposure = KITCHEN_EXPOSURE * exposure * this.raster.post.exposure;
     if (mt) mt.setMutracerExposure(exposure * 1.15);
@@ -1333,7 +1534,7 @@ export class Stage {
     this.unghosted(() => {
       if ('floorRefl' in p || 'floorBlur' in p) this.applyFloorReflection();
       if ('counterRefl' in p) this.applyCounterReflection();
-      if ('spaceAO' in p) { if (this.raster.post.spaceAO) this.scheduleSpaceAO(); else clearSpaceAO(); }
+      if ('spaceAO' in p) { if (this.raster.post.spaceAO) this.scheduleSpaceAO(); else clearSpaceAO(); this.applyShadowStrength(); }
     });
     if ('spaceLMStr' in p) for (const c of this.lmMats.values()) c.lightMapIntensity = this.raster.post.spaceLMStr ?? 1;
     this.invalidate();
@@ -1378,6 +1579,8 @@ export class Stage {
     if (ghosted) this.ghost(true);
     this.sceneChanged();
     this.envDirty = true;
+    // 진행 중인 굽기는 옛 장(또는 장 없이)으로 굽고 있다 — 끝까지 기다리지 않고 끊고 새 장으로 다시 굽는다
+    cancelSpaceAO();
     this.scheduleSpaceAO();
     this.invalidate(true);
   }
@@ -1435,13 +1638,17 @@ export class Stage {
   private viewMat(m: THREE.Material): THREE.Material | null {
     if (m.transparent || m.visible === false || m.colorWrite === false) return null;
     const lm = (m as THREE.MeshStandardMaterial).lightMap, lmView = this.look === 'lm' || this.look === 'lmao' || this.look === 'lmaoline';
-    const key = `${lmView ? (lm ? `lm:${lm.uuid}:${(m as THREE.MeshStandardMaterial).lightMapIntensity}` : 'none') : 'white'}|${m.side}`;
+    // 라이트맵 사본이면 그 사본의 면별 평균(ua)과 같은 섞기(lmFade)를 쓴다 — 굽는 동안 다는 자리 라이트맵(값 0)을 그대로 그려,
+    //   도면 불러오기 뒤 라이트맵이 다 구워질 때까지 바닥 · 벽이 새까맣다가 한꺼번에 밝아졌다(사용자 2026-11-20 「몇번씩 꺼졌다 켜졌다 하면서 그리는 이유」)
+    const ua = lm ? this.lmAvg.get(m) : undefined;
+    const key = `${lmView ? (lm ? `lm:${lm.uuid}:${(m as THREE.MeshStandardMaterial).lightMapIntensity}${ua ? `:${m.uuid}` : ''}` : 'none') : 'white'}|${m.side}`;
     let v = this.viewMats.get(key);
     if (!v) {
       if (lmView && lm) {
         const s = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 1, metalness: 0, side: m.side });
-        s.lightMap = lm; s.lightMapIntensity = (m as THREE.MeshStandardMaterial).lightMapIntensity; s.envMapIntensity = 0;
+        s.lightMap = lm; s.lightMapIntensity = (m as THREE.MeshStandardMaterial).lightMapIntensity; s.envMap = this.scene.environment; s.envMapIntensity = 0;   // 환경맵을 달아야 세기 0 이 먹는다(lmEnvSync)
         s.lightsNode = lights([]);
+        if (ua) (s as unknown as { setupLightMap: () => unknown }).setupLightMap = () => new IrradianceNode(mix((ua as unknown as typeof this.lmFade).mul(reference('lightMapIntensity', 'float', s)), materialLightMap, this.lmFade));
         v = s;
       } else v = new MeshBasicNodeMaterial({ color: lmView ? 0x5a5a5a : 0xf2f2f2, side: m.side });   // 라이트맵 없는 면(금속 · 가전 · 손잡이)은 중간 회색
       this.viewMats.set(key, v);
@@ -1587,6 +1794,7 @@ export class Stage {
     if (mode === 'mutracer' && this.raster.kind === 'webgpu' && this.raster.ready) this.raster.render();
     mt?.hideMutracer();
     if (this.mode === 'gpupt') gpt?.hideGpuPt(this.renderer as WebGPURenderer);
+    if (this.mode === 'sdfgi') (await import('./render/sdfgi')).hideSdfGi();
     this.embeds.forEach((h) => h.setActive(false));
     if (this.mode === 'raster' || this.mode === 'hq') this.rasterEnv = { env: this.scene.environment, intensity: this.scene.environmentIntensity };
     if (hq) mode = 'raster';
@@ -1599,9 +1807,10 @@ export class Stage {
     this.controls.enableDamping = mode === 'raster';
     if (mode === 'gpupt') { this.scene.updateMatrixWorld(true); }
     if (sky) { this.scene.environment = sky; this.scene.environmentIntensity = 1; }
-    else if (this.rasterEnv) { this.scene.environment = this.rasterEnv.env; this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV; }
+    else if (this.rasterEnv) { this.scene.environment = this.rasterEnv.env; this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV; this.lmEnvSync(); }
     // 공간 라이트맵은 실시간에서만 — 경로 추적 · 굽기 · 서펠은 빛을 직접 계산한다
     if (mode === 'raster') { this.envDirty = true; this.scheduleSpaceAO(); } else clearSpaceAO();
+    this.applyShadowStrength();
     // 바닥 · 상판 반사 — 실시간에서만(실사 엔진은 원래 재질을 읽는다)
     this.applyFloorReflection();
     this.applyCounterReflection();
@@ -1616,6 +1825,13 @@ export class Stage {
       gpt!.showGpuPt(this.renderer as WebGPURenderer, this.scene, this.camera, this.renderer.toneMappingExposure);
       this.onStatus?.('⑤ 경로 추적 · three-gpu-pathtracer — 절반 해상도 6샘플 + OIDN + FSR');
     } else if (mode === 'bake' || mode === 'surfel') await this.showEmbed(mode);
+    else if (mode === 'sdfgi') {
+      // ⑥ SDF GI — 장면(공간 · 장 · 가구)을 넘기고 거리장을 굽는다. 품질은 성능 단계를 따른다(저사양 low · 보통 medium · 고품질 high)
+      this.scene.updateMatrixWorld(true);
+      const sg = await import('./render/sdfgi'), sun = this.sun.position.clone().sub(this.sun.target.position);
+      if (req !== this.modeReq || this.mode !== 'sdfgi') return;
+      await sg.showSdfGi(this.host, [this.room?.group, this.kitchen], this.camera, this.controls.target, sun, this.quality === 'low' ? 'low' : this.quality === 'mid' ? 'medium' : 'high', (t) => this.onStatus?.(t));
+    }
   }
 
   private frame() {

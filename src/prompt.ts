@@ -83,7 +83,7 @@ export function applyPrompt(text: string, d: Design, cat: KitchenCatalog): { app
     if (/동선|편하게|편한|일하기\s*편|움직임/.test(p)) {
       // 싱크 · 쿡탑 · 냉장고 삼각형이 짧게 — ㄱ자, 사용자가 옮긴 자리는 풀어 자동으로
       if (!LAYOUT.some(([re]) => re.test(t))) d.layout = 'L';
-      delete d.fix; delete d.fridgeAt;
+      delete d.fix; delete d.fridgeAt; delete d.tallLen;
       want('flow');
       applied.push('동선이 편하게 — ㄱ자 · 싱크 · 쿡탑 · 냉장고 작업 삼각형을 짧게 자동 배치');
       mark(p);

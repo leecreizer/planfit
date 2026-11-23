@@ -22,7 +22,8 @@ for (const layout of ['I', 'L', 'U'] as LayoutKind[]) for (const util of [false,
   const m = mepOf(d, c), { group } = buildMep3d(m, new Set(SYS_LIST), null);
   const bodies = new Map<string, THREE.Mesh>();
   group.traverse((o) => { if (o.userData.mepBody) bodies.set(o.userData.mepBody, o as THREE.Mesh); });
-  const check = (ref: string, p: [number, number, number], n: [number, number] | undefined, spec: { w: number; h: number; d: number }, floor: boolean) => {
+  const check = (ref: string, p: [number, number, number], n: [number, number] | undefined, spec: { w: number; h: number; d: number }, mount: 'wall' | 'floor' | 'ceiling') => {
+    const floor = mount === 'floor';
     cases++;
     const b = bodies.get(ref);
     if (!b) { missing++; note(`${layout}${util ? '+다용도실' : ''} ${ref} 몸체 없음`); return; }
@@ -33,7 +34,12 @@ for (const layout of ['I', 'L', 'U'] as LayoutKind[]) for (const util of [false,
     const W = alongX ? sx : sz, D = alongX ? sz : sx;
     if (Math.abs(W - spec.w) > 1 || Math.abs(sy - spec.h) > 1 || Math.abs(D - spec.d) > 1) { size++; note(`${ref} 크기 ${Math.round(W)}×${Math.round(sy)}×${Math.round(D)} (기대 ${spec.w}×${spec.h}×${spec.d})`); }
     if (floor) { if (Math.abs(bb.min.y / S) > 1) { place++; note(`${ref} 바닥에서 뜸 ${Math.round(bb.min.y / S)}`); } }
-    else {
+    else if (mount === 'ceiling') {
+      // 천장에 다는 것(환기장치, 2026-11-19) — 자리(p)가 몸체 가운데, 윗면은 p 높이 + 몸체 높이의 절반(= 천장)
+      const cx = (bb.min.x + bb.max.x) / 2 / S, cz = (bb.min.z + bb.max.z) / 2 / S;
+      if (Math.abs(cx - p[0]) > 1 || Math.abs(cz - p[2]) > 1) { place++; note(`${ref} 가운데가 자리에서 ${Math.round(Math.hypot(cx - p[0], cz - p[2]))}mm`); }
+      if (Math.abs(bb.max.y / S - (p[1] + spec.h / 2)) > 1) { place++; note(`${ref} 윗면 ${Math.round(bb.max.y / S)} (기대 ${Math.round(p[1] + spec.h / 2)} — 천장)`); }
+    } else {
       // 벽에서 나온 쪽 — 몸체가 벽 면(p)부터 법선 쪽 깊이만큼
       const lo = Math.min(...[bb.min, bb.max].map((v) => (v.x / S - p[0]) * nn[0] + (v.z / S - p[2]) * nn[1]));
       if (Math.abs(lo) > 1) { place++; note(`${ref} 뒷면이 벽 면에서 ${Math.round(lo)}mm`); }
@@ -42,9 +48,9 @@ for (const layout of ['I', 'L', 'U'] as LayoutKind[]) for (const util of [false,
   };
   for (const i of m.inlets) {
     const k = i.key, z = MEP_SIZE.inlet[k];
-    check(k, i.p, i.n, { w: z.w, h: z.h, d: z.d }, i.mount === 'floor');
+    check(k, i.p, i.n, { w: z.w, h: z.h, d: z.d }, i.mount);
   }
-  for (const o of m.outlets) check(`out:${o.id}`, o.p, o.n, MEP_SIZE.outlet, false);
+  for (const o of m.outlets) check(`out:${o.id}`, o.p, o.n, MEP_SIZE.outlet, 'wall');
 }
 for (const s of out) console.log(' ', s);
 console.log(`설비 크기 경우 ${cases} · 크기 틀림 ${size} · 자리 틀림 ${place} · 몸체 없음 ${missing}`);

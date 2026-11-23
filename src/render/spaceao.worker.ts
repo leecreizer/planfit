@@ -61,9 +61,13 @@ ctx.onmessage = e => {
   };
 
   if (j.mode === 'direct') {
-    // 출력: 표본마다 [씨앗(실시간 직접광 + 하늘) r g b, 하늘 r g b, 조명 층(다운라이트 직접광) r g b, 묻힘(0/1)]
-    const out = new Float32Array(n * 10);
-    const WS = 4;                                     // 창 면을 4×4 로 나눠 그늘 광선(자리를 텍셀마다 흔들어 띠가 안 생기게)
+    // 출력: 표본마다 [씨앗(실시간 직접광 + 하늘) r g b, 하늘 r g b, 조명 층(다운라이트 직접광) r g b, 묻힘(0/1), 가까운 트임(0~1)]
+    const S = 11, out = new Float32Array(n * S);
+    // 가까운 트임 — 50cm 안만 보는 짧은 광선(코사인 분포)이 얼마나 막히나. 가까이 막힐수록 많이 뺀다(거리에 따라 줄어듦).
+    //   튄 빛은 잡티 때문에 30cm 격자로 고르게 해서 모서리 · 상부장 밑 · 장 사이 그늘이 지워졌다(사용자 2026-11-20 「코너장이나 코너쪽 라이트맵이 이상해」).
+    //   짧은 광선이라 잡티가 적고 빠르다 — 메인이 고른 튄 빛에 텍셀마다 곱해 그늘을 되살린다
+    const NA = 16, RA = 0.5;
+    const WS = 4;                                     // 창 면을 (가까우면) 4×4 로 나눠 그늘 광선(자리를 텍셀마다 흔들어 띠가 안 생기게)
     for (let i = 0; i < n; i++) {
       frame(i);
       // 묻힘 검사 — 짧은 광선이 면 뒤쪽을 많이 맞으면 벽·가구 속 표본(모서리 텍셀). 메인에서 이웃 값으로 메운다
@@ -76,7 +80,27 @@ ctx.onmessage = e => {
         // 새까맣게 구워져 보간으로 앞 천장에 굵은 그늘 띠가 번졌다(사용자 「천장과 서라운딩 사이 두꺼운 그림자」) → 묻힌 표본으로 보고 이웃 값으로 메운다
         if (h && h.distance < 0.02) cover++;
       }
-      out[i * 10 + 9] = back >= 3 || cover >= 6 ? 1 : 0;
+      // 물체 속 표본 — 면을 따라 한쪽으로 쏜 광선이 15cm 안에서 물체 안쪽 면을 맞고, 반대쪽도 5cm 안에서 막히면 닫힌 물체(상판 · 장 몸통) 속이다.
+      //   상판 두께 안에 든 벽 텍셀 중 일부만 묻힘으로 빠지고 나머지가 어두운 값으로 남아, 상판 · 타일벽 경계에 점무늬가 났다(2026-11-20 실측).
+      //   반대쪽은 안쪽 면이 아니어도 된다 — 상판 밑면과 같은 높이에 장 몸통 윗면이 있어 아래 광선은 그 바깥 면을 먼저 맞았다(실측).
+      //   책상 판 뒤 벽처럼 판 하나 뒤에 있는 표본은 면을 따라가는 광선이 틈으로 빠지므로 여기 걸리지 않는다
+      let inside = false;
+      for (const ax of [t, b]) {
+        const hit = [0, 0].map((_, k) => {
+          ray.origin.copy(o); ray.direction.copy(ax).multiplyScalar(k ? -1 : 1);
+          const h = bvh.raycastFirst(ray, THREE.DoubleSide, 0, 0.15);
+          return !h || !h.face ? 0 : h.face.normal.dot(ray.direction) > 0 ? 2 : h.distance < 0.05 ? 1 : 0;   // 2 = 안쪽 면 · 1 = 5cm 안 바깥 면
+        });
+        if ((hit[0] === 2 && hit[1] > 0) || (hit[1] === 2 && hit[0] > 0)) { inside = true; break; }
+      }
+      out[i * S + 9] = back >= 3 || cover >= 6 || inside ? 1 : 0;
+      let occ = 0;
+      for (let k = 0; k < NA; k++) {
+        hemi(i, Math.floor((k + 0.5) * j.rays / NA)); ray.origin.copy(o); ray.direction.copy(d);
+        const h = bvh.raycastFirst(ray, THREE.DoubleSide, 0, RA);
+        if (h) occ += 1 - h.distance / RA;
+      }
+      out[i * S + 10] = 1 - occ / NA;
       let r = 0, g = 0, bb = 0, lr = 0, lg = 0, lb = 0;
       // 해 — 조도 × cos
       if (sunOn) {
@@ -93,24 +117,37 @@ ctx.onmessage = e => {
         const k = att * c / Math.max(dist * dist, 0.09);   // 30cm 안은 점광원 근사가 터진다(벽에 붙은 라인 조명) — 그 거리로 묶는다
         if (s.bake) { lr += s.rgb[0] * k; lg += s.rgb[1] * k; lb += s.rgb[2] * k; } else { r += s.rgb[0] * k; g += s.rgb[1] * k; bb += s.rgb[2] * k; }
       }
-      out[i * 10 + 6] = lr; out[i * 10 + 7] = lg; out[i * 10 + 8] = lb;
+      out[i * S + 6] = lr; out[i * S + 7] = lg; out[i * S + 8] = lb;
       // 창 하늘빛 — 면광원 적분: 휘도 × cos(받는 면) × cos(창) × 넓이 / 거리². 아래(땅)를 보는 방향은 어둡게
       let sr = 0, sg = 0, sb = 0;
       for (const w of L.wins) {
-        const area = 4 * Math.hypot(w.u[0], w.u[1], w.u[2]) * Math.hypot(w.v[0], w.v[1], w.v[2]) / (WS * WS);
-        for (let a = 0; a < WS; a++) for (let c2 = 0; c2 < WS; c2++) {
-          const fa = ((a + 0.5 + ((i * 0.37 + c2 * 0.13) % 1 - 0.5) * 0.8) / WS) * 2 - 1, fb = ((c2 + 0.5 + ((i * 0.71 + a * 0.29) % 1 - 0.5) * 0.8) / WS) * 2 - 1;
-          q.set(w.c[0] + w.u[0] * fa + w.v[0] * fb - o.x, w.c[1] + w.u[1] * fa + w.v[1] * fb - o.y, w.c[2] + w.u[2] * fa + w.v[2] * fb - o.z);
-          const dist = q.length(); q.divideScalar(dist);
-          const cr = nrm.dot(q), cw = -(q.x * w.n[0] + q.y * w.n[1] + q.z * w.n[2]);
-          if (cr <= 0 || cw <= 0 || blocked(bvh, o, q, dist - 0.01)) continue;
-          const sky = q.y >= 0 ? 1 + q.y : 0.35;      // 하늘(위) 쪽이 밝고 땅(아래) 쪽은 어둡다
-          const k = sky * cr * cw * area / (dist * dist);
-          sr += w.rgb[0] * k; sg += w.rgb[1] * k; sb += w.rgb[2] * k;
-        }
+        // 창까지 거리로 광선 수를 고른다 — 가까우면(3.5m 안) 4×4, 그다음 3×3, 6m 넘으면 2×2. 집 모드는 창이 10여 개라 모두 4×4 로 쏘면 직접광 시간이 창 수만큼 늘었다.
+        // 먼저 조금만 쏴 본다(6m 넘으면 가운데 한 줄 · 2m 넘으면 2×2): 모두 막혔으면 그 창은 건너뛴다 — 다른 방 창은 거의 다 여기서 끝난다
+        const dc = Math.hypot(w.c[0] - o.x, w.c[1] - o.y, w.c[2] - o.z);
+        const full = dc > 6 ? 2 : dc > 3.5 ? 3 : WS, pre = dc > 6 ? 1 : dc > 2 ? 2 : 0;
+        let tr = 0, tg = 0, tb = 0;
+        const shoot = (n2: number, jit: number) => {
+          const area = 4 * Math.hypot(w.u[0], w.u[1], w.u[2]) * Math.hypot(w.v[0], w.v[1], w.v[2]) / (n2 * n2);
+          let open = 0; tr = tg = tb = 0;
+          for (let a = 0; a < n2; a++) for (let c2 = 0; c2 < n2; c2++) {
+            const fa = ((a + 0.5 + ((i * 0.37 + c2 * 0.13) % 1 - 0.5) * jit) / n2) * 2 - 1, fb = ((c2 + 0.5 + ((i * 0.71 + a * 0.29) % 1 - 0.5) * jit) / n2) * 2 - 1;
+            q.set(w.c[0] + w.u[0] * fa + w.v[0] * fb - o.x, w.c[1] + w.u[1] * fa + w.v[1] * fb - o.y, w.c[2] + w.u[2] * fa + w.v[2] * fb - o.z);
+            const dist = q.length(); q.divideScalar(dist);
+            const cr = nrm.dot(q), cw = -(q.x * w.n[0] + q.y * w.n[1] + q.z * w.n[2]);
+            if (cr <= 0 || cw <= 0 || blocked(bvh, o, q, dist - 0.01)) continue;
+            open++;
+            const sky = q.y >= 0 ? 1 + q.y : 0.35;      // 하늘(위) 쪽이 밝고 땅(아래) 쪽은 어둡다
+            const k = sky * cr * cw * area / (dist * dist);
+            tr += w.rgb[0] * k; tg += w.rgb[1] * k; tb += w.rgb[2] * k;
+          }
+          return open;
+        };
+        if (pre && !shoot(pre, 0)) continue;
+        shoot(full, 0.8);
+        sr += tr; sg += tg; sb += tb;
       }
-      out[i * 10] = r + sr; out[i * 10 + 1] = g + sg; out[i * 10 + 2] = bb + sb;
-      out[i * 10 + 3] = sr; out[i * 10 + 4] = sg; out[i * 10 + 5] = sb;
+      out[i * S] = r + sr; out[i * S + 1] = g + sg; out[i * S + 2] = bb + sb;
+      out[i * S + 3] = sr; out[i * S + 4] = sg; out[i * S + 5] = sb;
     }
     ctx.postMessage({ id: j.id, out, ms: [Math.round(t1 - t0), Math.round(performance.now() - t1)], tris: pos.length / 9 }, [out.buffer]);
     return;

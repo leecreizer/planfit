@@ -4,7 +4,8 @@ import { slotMovable } from './reorder';
 import { BASE_D, WALL_D } from './autoplan';
 import { chairSpots, diningOf, diningPose } from './dining3d';
 import { ISLAND_TABLE } from './plan';
-import { anyWallName, clearOf, isKitchenWall, livingOf, livingWindow, OPENING_INFO, clampOpening, nearestAnyWall, wallFrame, wallLine, wallName, wallLength, wallRun, type AnyWall, type Design, type FixKey, type Opening, type WallId } from './plan';
+import { kitchenRoomOf } from './houseKitchen';
+import { floorCells, houseWallSpans, anyWallName, clearOf, isKitchenWall, livingOf, livingWindow, OPENING_INFO, clampOpening, nearestAnyWall, wallFrame, wallLine, wallName, wallLength, wallRun, type AnyWall, type Design, type FixKey, type Opening, type WallId } from './plan';
 import { flowOf, type FlowInfo } from './flow';
 import { HOT_COLOR, SYS_COLOR, SYS_LABEL, SYS_LIST, mepOf, type MepInfo, type Sys, type V3 } from './mep';
 
@@ -23,6 +24,8 @@ export class PlanView {
   private angle = 0;
   /** 동선 정보 겹쳐 그리기 — 작업 삼각형 변 길이 · 통로 폭 · 이동 경로(flow.ts). 요약은 flowBox 에 */
   showFlow = true;
+  /** 집 모드 — 가져온 평면도 그림을 반투명으로 맨 위에 겹쳐 그리기(도면과 배치 대조) */
+  showOverlay = false;
   flowBox?: HTMLElement;
   /** 설비 층(mep.ts) — 머리 「설비」 단추로 켜고, 아래 요약 줄 칩으로 종류별 켜고 끈다. 인입점 · 콘센트는 끌어 옮기고 누르면 메뉴 */
   showMep = false;
@@ -138,14 +141,16 @@ export class PlanView {
     const side = Math.max(0, ...d.openings.map((o) => o.depth ?? 0)), m = 400 + side;
     // 거실(T자) — 트인 벽 너머 직사각형
     const lvPts: number[][] = [];
-    if (d.openWall != null) {
+    const H = d.house && d.houseAt ? houseBox(d) : null;     // 집 모드 — 거실 대신 집 전체
+    if (H) lvPts.push([H.x0, H.z0], [H.x1, H.z0], [H.x1, H.z1], [H.x0, H.z1]);
+    else if (d.openWall != null) {
       const f = wallFrame(r, d.openWall), L = wallLength(r, d.openWall);
       const Q = (t: number, u: number) => [f.o[0] + f.dir[0] * t + f.n[0] * u, f.o[1] + f.dir[1] * t + f.n[1] * u];
       const T = 150, lv = livingOf(d), D = lv.depth;
       lvPts.push(Q(-lv.a - T, 0), Q(L + lv.b + T, 0), Q(L + lv.b + T, -2 * T - D), Q(-lv.a - T, -2 * T - D));
     }
     // 트인 쪽(거실)이 아래 — 왼쪽 벽 -90 · 오른쪽 90 · 뒷벽 180 · 앞벽 0
-    this.angle = d.openWall == null ? 0 : ({ 0: 180, 1: 90, 2: 0, 3: -90 } as const)[d.openWall];
+    this.angle = d.openWall == null || H ? 0 : ({ 0: 180, 1: 90, 2: 0, 3: -90 } as const)[d.openWall];
     const swap = Math.abs(this.angle) === 90;
     // 보기 범위 — 방 · 거실 꼭짓점을 돌린 뒤의 경계
     const rad = this.angle * Math.PI / 180, cx = r.w / 2, cz = r.d / 2;
@@ -175,7 +180,8 @@ export class PlanView {
       const mid = [a[0] + f.dir[0] * (o.w / 2 + 300) - f.n[0] * (o.depth / 2 + 150), a[1] + f.dir[1] * (o.w / 2 + 300) - f.n[1] * (o.depth / 2 + 150)];
       const t = el('text', { x: mid[0], y: mid[1], class: 'p-sidelabel' }, svg); t.textContent = OPENING_INFO[o.kind].label;
     }
-    if (lvPts.length) {
+    if (H) drawHouse(d, svg);
+    if (lvPts.length && !H) {
       el('polygon', { points: lvPts.map((p) => p.join(',')).join(' '), class: 'p-wall' }, svg);
       const f = wallFrame(r, d.openWall!), L = wallLength(r, d.openWall!);
       const Q = (t: number, u: number) => [f.o[0] + f.dir[0] * t + f.n[0] * u, f.o[1] + f.dir[1] * t + f.n[1] * u];
@@ -200,8 +206,9 @@ export class PlanView {
       if (sa + d.wing.a > 1) band(15, Q(-sa, -T / 2), Q(d.wing.a, -T / 2));
       if (sb + d.wing.b > 1) band(16, Q(L - d.wing.b, -T / 2), Q(L + sb, -T / 2));
     }
-    el('rect', { x: -75, y: -75, width: r.w + 150, height: r.d + 150, class: 'p-wall' }, svg);
-    el('rect', { x: 0, y: 0, width: r.w, height: r.d, class: 'p-floor' }, svg);
+    // 집 모드는 벽을 집이 그린다(실제 두께) — 부엌 바닥은 돌출 자리를 뺀 조각
+    if (!H) el('rect', { x: -75, y: -75, width: r.w + 150, height: r.d + 150, class: 'p-wall' }, svg);
+    for (const q of floorCells(d)) el('rect', { x: q.x0, y: q.z0, width: q.x1 - q.x0, height: q.z1 - q.z0, class: 'p-floor' }, svg);
     // 장
     const quad = (f: Frame, t: number, w: number, u0: number, u1: number) => [[t, u0], [t + w, u0], [t + w, u1], [t, u1]]
       .map(([a, u]) => `${f.o[0] + f.dir[0] * a + f.n[0] * u},${f.o[1] + f.dir[1] * a + f.n[1] * u}`).join(' ');
@@ -209,6 +216,9 @@ export class PlanView {
       for (const ct of this.c.counters) el('polygon', { points: quad(ct.frame, ct.t0, ct.t1 - ct.t0, ct.z0, ct.z1), class: 'p-counter' }, svg);
       for (const it of this.c.items) {
         if (it.level === 'wall' || it.level === 'shelf') continue;
+        // FIX 도어(아일랜드 뒤 판)는 도어다 — 장처럼 장 깊이 칸으로 그리지 않는다(상판이 그 자리를 보여 준다).
+        //   사용자 2026-11-18 「FIX도어를 도면 영역에 표시하지마 이건 도어랑 같은거야」
+        if (it.tag === 'fix') continue;
         // 코너 팬트리장은 ㄱ자 — 이 줄 쪽 날개(깊이 590) + 다음 벽 쪽 날개(430~1000, 깊이 1000)
         const pts = it.key === 'pantryCorner'
           ? [[0, 0], [1000, 0], [1000, 1000], [430, 1000], [430, 590], [0, 590]].map(([a, u]) => `${it.frame.o[0] + it.frame.dir[0] * (it.t + a) + it.frame.n[0] * u},${it.frame.o[1] + it.frame.dir[1] * (it.t + a) + it.frame.n[1] * u}`).join(' ')
@@ -274,8 +284,8 @@ export class PlanView {
     }
     // 개구부
     for (const o of d.openings) this.drawOpening(o);
-    // 거실 쪽 — 벽 대신 트인 표시 · 날개벽(벽 두께 150 으로 그림)
-    if (d.openWall != null) {
+    // 거실 쪽 — 벽 대신 트인 표시 · 날개벽(벽 두께 150 으로 그림). 집 모드는 집 그림이 그 자리를 보여 준다
+    if (d.openWall != null && !H) {
       const f = wallFrame(r, d.openWall), L = wallLength(r, d.openWall);
       const Q = (t: number, u: number) => [f.o[0] + f.dir[0] * t + f.n[0] * u, f.o[1] + f.dir[1] * t + f.n[1] * u];
       const a = Q(d.wing.a, -75), b = Q(L - d.wing.b, -75);
@@ -291,9 +301,10 @@ export class PlanView {
       }
     }
     // 벽 고르기 띠 (벽 바깥 150)
-    for (const w of ([0, 1, 2, 3] as WallId[]).filter((x) => x !== d.openWall)) {
-      const f = wallFrame(r, w), L = wallLength(r, w);
-      const a = [f.o[0] - f.n[0] * 75, f.o[1] - f.n[1] * 75], b = [a[0] + f.dir[0] * L, a[1] + f.dir[1] * L];
+    // 집 모드는 도면 벽이 실제로 있는 구간에만(트임 · 돌출 자리는 벽이 아니다)
+    for (const w of ([0, 1, 2, 3] as WallId[]).filter((x) => x !== d.openWall)) for (const [s0, s1] of houseWallSpans(d, w)) {
+      const f = wallFrame(r, w);
+      const o = [f.o[0] - f.n[0] * 75, f.o[1] - f.n[1] * 75], a = [o[0] + f.dir[0] * s0, o[1] + f.dir[1] * s0], b = [o[0] + f.dir[0] * s1, o[1] + f.dir[1] * s1];
       const hl = el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: `p-wallhit${this.pickedWall === w ? ' on' : ''}` }, svg);
       hl.addEventListener('pointerdown', (e) => { e.stopPropagation(); this.pickedWall = w; this.onPickWall?.(w); this.draw(); });
     }
@@ -302,7 +313,8 @@ export class PlanView {
     // 거실 벽(맞은편 · 양옆)도 — 거실 어깨 폭이 0 이라 부엌 옆 벽과 한 줄로 이어지면 이름표 하나에 문턱 두께(150)까지 합친 길이
     //   (사용자 2026-11-10 「부엌 벽과 거실벽이 하나로 합쳐졌기에 두께까지 합쳐서 벽 길이를 측정해야해」). 어깨가 있으면 부엌 옆 벽은 트인 쪽 끝 거실 어깨 벽 두께까지
     //   (같은 날 「부엌 벽 길이를 거실 왼쪽, 오른쪽 벽 두께도 포함해줘」)
-    for (const w of [0, 1, 2, 3, 10, 11, 12] as AnyWall[]) {
+    // 집 모드 — 부엌 벽만(거실 벽은 집 그림이 보여 준다), 거실 벽과 잇지 않는다
+    for (const w of (H ? ([0, 1, 2, 3] as AnyWall[]).filter((x) => x !== d.openWall) : [0, 1, 2, 3, 10, 11, 12] as AnyWall[])) {
       const f = wallLine(d, w), run = wallRun(d, w);
       if (!f || run.parts[0] !== w) continue;
       const living = run.parts.some((x) => !isKitchenWall(x)), gap = living ? 185 : 110, mid = run.L / 2 - run.off;
@@ -324,6 +336,9 @@ export class PlanView {
     }
     this.drawFlow(top, svg);
     this.drawMep(svg);
+    document.getElementById('pz-ovl')?.toggleAttribute('hidden', !H || !d.houseImg);
+    document.getElementById('pz-edit')?.toggleAttribute('hidden', !H);     // 도면 편집 — 집 모드에서만     // 도면 단추는 그림이 있는 집 모드에서만
+    if (H && this.showOverlay) drawOverlay(d, svg);
     this.uprightText();
   }
 
@@ -472,6 +487,8 @@ export class PlanView {
       el('polygon', { points: q.map((p) => p.join(',')).join(' '), class: 'p-oppad' }, g);
     }
     const a = P(o.t, 0), b = P(o.t + o.w, 0);
+    // 집 모드 — 돌출 자리는 집의 다른 방, 천장까지 트인 곳은 벽이 없는 자리(둘 다 drawHouse 가 그대로 보여 준다)
+    if (d.house && (o.kind === 'bump' || (o.kind === 'open' && o.sill <= 0 && o.h >= d.room.h - 1))) { g.remove(); return; }   // 집 모드 — 그 자리는 집의 다른 방(drawHouse)
     if (o.kind === 'bump') {
       // 돌출 — 벽처럼 채운 덩어리
       const q = [P(o.t, 0), P(o.t + o.w, 0), P(o.t + o.w, o.into ?? 0), P(o.t, o.into ?? 0)];
@@ -624,5 +641,59 @@ export class PlanView {
     const { id, moved } = this.drag; this.drag = undefined;
     try { this.svg.releasePointerCapture(e.pointerId); } catch { /* 합성 이벤트 */ }
     if (moved) this.onChange?.(id, {}, true);
+  }
+}
+
+/** 가져온 평면도 그림 겹치기 — 그림 화소 → 집 좌표는 house.axis(화소, mm 짝 처음 · 끝)로, 엔진 좌표는 houseAt 을 빼서. 눌러지지 않는 맨 위 층 */
+function drawOverlay(d: Design, svg: SVGGElement) {
+  const h = d.house!, at = d.houseAt!, img = d.houseImg, sz = h.img as { w: number; h: number } | undefined;
+  if (!img || !sz) return;
+  const ax = (h as { axis?: { x: [number, number][]; z: [number, number][] } }).axis;
+  const lin = (pts: [number, number][] | undefined) => { if (!pts || pts.length < 2) return { a: 0, s: h.scale }; const p = pts[0], q = pts[pts.length - 1], s = (q[1] - p[1]) / (q[0] - p[0] || 1); return { a: p[1] - p[0] * s, s }; };
+  const X = lin(ax?.x), Z = lin(ax?.z);
+  const im = el('image', { href: img, x: X.a - at.x, y: Z.a - at.z, width: sz.w * X.s, height: sz.h * Z.s, preserveAspectRatio: 'none', class: 'p-overlay' }, svg);
+  im.setAttribute('pointer-events', 'none');
+}
+/** 집 모드 — 집 전체 범위(엔진 좌표 mm) */
+function houseBox(d: Design): { x0: number; z0: number; x1: number; z1: number } {
+  const h = d.house!, at = d.houseAt!, xs = h.walls.flatMap((w) => [w.a[0], w.b[0]]).map((x) => x - at.x), zs = h.walls.flatMap((w) => [w.a[1], w.b[1]]).map((z) => z - at.z);
+  return { x0: Math.min(...xs) - 300, z0: Math.min(...zs) - 300, x1: Math.max(...xs) + 300, z1: Math.max(...zs) + 300 };
+}
+const ROOM_FILL: Record<string, string> = { living: '#f4f1ea', bed: '#f3efe6', bath: '#e6eef2', kitchen: '#f4f1ea', utility: '#ececec', dress: '#f1ede4', balcony: '#eef0ea', entry: '#ece8e0', other: '#f2f1ee' };
+/** 집 모드 평면도 — 도면에서 가져온 집(벽 실제 두께 · 방 · 문 · 창 · 방 이름). 부엌(엔진)은 그 위에 그린다.
+ *  사용자 2026-11-17 「가져온 도면 정보가 평면도에도 적용되어야해」 · 「새로운 도면을 가져오면 기존 도면은 삭제해」(예전 부엌 · 거실 T자 그림을 안 그림) */
+function drawHouse(d: Design, svg: SVGGElement) {
+  const h = d.house!, at = d.houseAt!, E = (p: [number, number]) => [p[0] - at.x, p[1] - at.z];
+  const g = el('g', { class: 'p-house' }, svg);
+  const kr = kitchenRoomOf(h)?.room;
+  for (const rm of h.rooms) {
+    if (rm === kr) continue;
+    el('polygon', { points: rm.poly.map((p) => E(p).join(',')).join(' '), class: rm.blocked ? 'p-hblock' : 'p-hroom', style: `fill:${rm.blocked ? '#8d8f93' : ROOM_FILL[rm.kind] ?? '#f2f1ee'}` }, g);
+  }
+  for (const w of h.walls) {
+    const hz = Math.abs(w.a[1] - w.b[1]) < 1, a = E(w.a), b = E(w.b), k = hz ? 0 : 1, s = Math.sign(b[k] - a[k]) || 1;
+    const lo = Math.min(a[k] - s * (w.ea ?? 0), b[k] + s * (w.eb ?? 0)), hi = Math.max(a[k] - s * (w.ea ?? 0), b[k] + s * (w.eb ?? 0)), c = hz ? a[1] : a[0];
+    el('rect', hz ? { x: lo, y: c - w.t / 2, width: hi - lo, height: w.t, class: 'p-wall' } : { x: c - w.t / 2, y: lo, width: w.t, height: hi - lo, class: 'p-wall' }, g);
+  }
+  const byId = new Map(h.walls.map((w) => [w.id, w]));
+  for (const o of h.openings) {
+    const w = byId.get(o.wall); if (!w) continue;
+    const hz = Math.abs(w.a[1] - w.b[1]) < 1, a = E(w.a), k = hz ? 0 : 1, s = Math.sign(w.b[k] - w.a[k]) || 1;
+    const p0 = a[k] + s * o.at, p1 = p0 + s * o.w, lo = Math.min(p0, p1), hi = Math.max(p0, p1), c = hz ? a[1] : a[0];
+    el('rect', hz ? { x: lo, y: c - w.t / 2, width: hi - lo, height: w.t, class: 'p-hgap' } : { x: c - w.t / 2, y: lo, width: w.t, height: hi - lo, class: 'p-hgap' }, g);
+    if (o.kind === 'window') el('line', hz ? { x1: lo, y1: c, x2: hi, y2: c, class: 'p-hwin' } : { x1: c, y1: lo, x2: c, y2: hi, class: 'p-hwin' }, g);
+    else if (o.kind === 'door') {
+      // 문 — 경첩 자리에서 열리는 쪽으로 문짝 선 + 4분의 1 호
+      const hp = (o.hinge === 1 ? p1 : p0), fp = (o.hinge === 1 ? p0 : p1), sd = (o.side ?? 1) * (w.t / 2), r = o.w, dir = sd > 0 ? 1 : -1;
+      const P = (along: number, across: number) => (hz ? [along, c + across] : [c + across, along]);
+      const leaf = P(hp, sd + dir * r), q0 = P(fp, sd), q1 = P(hp, sd);
+      el('line', { x1: q1[0], y1: q1[1], x2: leaf[0], y2: leaf[1], class: 'p-hdoor' }, g);
+      el('path', { d: `M ${leaf[0]} ${leaf[1]} A ${r} ${r} 0 0 ${(hz ? (fp > hp) === (dir > 0) : (fp > hp) !== (dir > 0)) ? 0 : 1} ${q0[0]} ${q0[1]}`, class: 'p-hdoor' }, g);
+    }
+  }
+  for (const rm of h.rooms) {
+    if (rm === kr || rm.blocked || !rm.name) continue;
+    const xs = rm.poly.map((p) => p[0] - at.x), zs = rm.poly.map((p) => p[1] - at.z);
+    const t = el('text', { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...zs) + Math.max(...zs)) / 2, class: 'p-hname' }, g); t.textContent = rm.name;
   }
 }

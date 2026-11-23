@@ -47,16 +47,18 @@ if (ON) {
  * 「Buffer used in submit while destroyed」 가 매 프레임 난다(2026-11-09 사용자 화면 — 다시 그리기 직후부터 초당 수백 번, 헤드리스 기본 설정으론 재현 안 됨).
  * 놓는 순간 그 메시 경로와 부른 곳을 남긴다. 장면 목록은 한 번 놓기 묶음(30ms) 안에서 다시 쓴다 */
 if (ON) {
-  let used: { at: number; map: Map<object, string> } | null = null;
+  // 장면 목록은 물체 → 메시만 담고 경로 글자는 걸렸을 때만 만든다 — 놓을 때마다 메시 수천 개의 경로를 만들어 불러오기 · 굽기 동안 화면 스레드 3.2초를 썼다(2026-11-23 프로파일).
+  //   재사용 시간도 30ms → 300ms(한 번 다시 짓기에 놓기가 수백 번 몰린다. 놓은 직후 다시 끼운 것은 아래 hit 재확인이 새로 훑는다)
+  let used: { at: number; map: Map<object, THREE.Object3D> } | null = null;
   const pathOf = (o: THREE.Object3D) => { const p: string[] = []; for (let x: THREE.Object3D | null = o; x && p.length < 6; x = x.parent) p.push(x.name || x.type); return p.reverse().join('/'); };
   const inScene = () => {
     const now = performance.now();
-    if (used && now - used.at < 30) return used.map;
-    const map = new Map<object, string>();
+    if (used && now - used.at < 300) return used.map;
+    const map = new Map<object, THREE.Object3D>();
     ((window as unknown as { __stage?: { scene?: THREE.Scene } }).__stage?.scene)?.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.geometry) { const at = pathOf(m); map.set(m.geometry, at); for (const a of Object.values(m.geometry.attributes)) map.set(a, at); if (m.geometry.index) map.set(m.geometry.index, at); }
-      for (const mt of [m.material ?? []].flat() as THREE.Material[]) map.set(mt, pathOf(m));
+      if (m.geometry) { map.set(m.geometry, m); for (const a of Object.values(m.geometry.attributes)) map.set(a, m); if (m.geometry.index) map.set(m.geometry.index, m); }
+      for (const mt of [m.material ?? []].flat() as THREE.Material[]) map.set(mt, m);
     });
     used = { at: now, map };
     return map;
@@ -64,23 +66,27 @@ if (ON) {
   const where = () => (new Error().stack ?? '').split('\n').slice(3, 12).map((l) => l.trim().replace(/^at /, '').replace(/https?:\/\/[^/]+\//, '')).join(' < ');
   // 놓은 것 — 오류가 나면 장면에서 이것을 아직 쓰는 메시를 찾는다(놓은 곳도 함께)
   const gone = new WeakMap<object, string>();
-  const geoHit = (u: Map<object, string>, g: THREE.BufferGeometry) => u.get(g) ?? [...Object.values(g.attributes), g.index].map((a) => (a ? u.get(a) : undefined)).find(Boolean);
+  const geoHit = (u: Map<object, THREE.Object3D>, g: THREE.BufferGeometry) => u.get(g) ?? [...Object.values(g.attributes), g.index].map((a) => (a ? u.get(a) : undefined)).find(Boolean);
+  // 장면 목록이 낡았으면(놓기 묶음 사이 메시가 빠졌을 수 있다) 걸린 메시가 아직 장면에 붙어 있는지도 본다
+  const attached = (o: THREE.Object3D | undefined) => { let x: THREE.Object3D | null | undefined = o; while (x?.parent) x = x.parent; return !!o && (x as THREE.Scene | undefined)?.isScene === true; };
   const gd = THREE.BufferGeometry.prototype.dispose;
   THREE.BufferGeometry.prototype.dispose = function (this: THREE.BufferGeometry) {
-    // 장면 목록은 30ms 재사용이라 같은 묶음에서 형상을 바꿔 끼운 직후엔 낡았다 — 걸리면 새로 훑어 다시 본다
+    // 장면 목록은 재사용이라 같은 묶음에서 형상을 바꿔 끼운 직후엔 낡았다 — 걸리면 새로 훑어 다시 본다
     let hit = geoHit(inScene(), this);
+    if (hit && !attached(hit)) hit = undefined;   // 낡은 목록의 빠진 메시 — 다시 훑지 않는다
     if (hit) { used = null; hit = geoHit(inScene(), this); }
     const by = where();
-    if (hit) devlog('dispose-in-use', { what: 'geometry', mesh: hit, by, acts: recentActs() });
+    if (hit) devlog('dispose-in-use', { what: 'geometry', mesh: pathOf(hit), by, acts: recentActs() });
     gone.set(this, by); for (const a of [...Object.values(this.attributes), this.index]) if (a) gone.set(a, by);
     return gd.call(this);
   };
   const md = THREE.Material.prototype.dispose;
   THREE.Material.prototype.dispose = function (this: THREE.Material) {
     let hit = inScene().get(this);
+    if (hit && !attached(hit)) hit = undefined;
     if (hit) { used = null; hit = inScene().get(this); }
     const by = where();
-    if (hit) devlog('dispose-in-use', { what: `material ${this.type} ${this.name}`, mesh: hit, by, acts: recentActs() });
+    if (hit) devlog('dispose-in-use', { what: `material ${this.type} ${this.name}`, mesh: pathOf(hit), by, acts: recentActs() });
     gone.set(this, by);
     return md.call(this);
   };

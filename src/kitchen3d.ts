@@ -350,6 +350,45 @@ const OVEN_SLOT: Record<Series, { y0: number; y1: number; body: number; front: n
   EO: { y0: 222, y1: 832, body: 570, front: 595 },
   KB: { y0: 215, y1: 816, body: 570, front: 593 },
 };
+/** 천장형(아일랜드) 후드 상품 모델 — 홈뷰 상품 GLB(public/props/hood/SHC000xxx.glb, 크기로 카탈로그와 맞춤).
+ *  사용자 2026-11-18 「아일랜드에 독립후드를 설치하게되면 실제 모델링을 가져와서 배치 … 고급 금속 재질의 상품」 */
+const HOOD_PROP: Record<string, string> = {
+  'HDC-HSSI136H': 'SHC000194',   // 한샘 필로스 아일랜드 후드 WH 340×340×750
+  'HDC-ZN330': 'SHC000199',      // 엘리카 제니스 아일랜드 후드 ST 330 — 스테인리스 원통 346×346×1090
+  'HDC-WAVE': 'SHC000161',       // 엘리카 웨이브 아일랜드 후드 — 스테인리스 물결 521×464×945
+  'HDC-MOONISLAND': 'SHC000186', // 엘리카 문 아일랜드 후드 1800 — 스테인리스 가로 판 1764×731×901
+};
+/** 후드 모델을 쿡탑 위 700 에 — 바닥 가운데 원점(mm). 천장까지보다 길면 아래 400(필터 · 조명 · 몸통 끝)은 그대로 두고 그 위만 눌러 천장에 맞춘다
+ *  (실제 제품도 굴뚝 · 줄 길이를 천장 높이에 맞춰 자른다). 짧으면 천장까지 가는 봉 둘 */
+const hoodMetals = new Map<THREE.Material, THREE.Material>();
+function hoodMetal(mt: THREE.MeshStandardMaterial): THREE.Material {
+  if (!/stainless|metal|alumin/i.test(mt.name) || !('roughness' in mt)) return mt;
+  let m = hoodMetals.get(mt);
+  if (!m) { const c = mt.clone(); c.metalness = 0.85; c.roughness = 0.32; c.metalnessMap = null; c.roughnessMap = null; if (!c.map) c.color.set('#c9ccd0'); c.needsUpdate = true; hoodMetals.set(mt, (m = shared(c))); }
+  return m;
+}
+async function islandHoodProp(name: string, roomH: number): Promise<THREE.Group> {
+  const src = await propModel(`hood/${name}`);
+  // 원본 금속 재질은 거칠기 0 ~ 0.05(거울)라 어두운 천장 · 장을 비춰 검게 보였다 — 헤어라인 스테인리스 값으로(형상 후드 steel 과 같은 결)
+  src.traverse((o) => { const m = o as THREE.Mesh; if (!m.isMesh) return; m.material = Array.isArray(m.material) ? m.material.map((mt) => hoodMetal(mt as THREE.MeshStandardMaterial)) : hoodMetal(m.material as THREE.MeshStandardMaterial); });
+  src.scale.setScalar(1000); src.updateMatrixWorld(true);
+  const bb = new THREE.Box3().setFromObject(src), cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
+  const y0 = COUNTER_TOP + 700, h = bb.max.y - bb.min.y, room = roomH - y0, KEEP = 400;
+  const k = h > room && h > KEEP ? (room - KEEP) / (h - KEEP) : 1;
+  const g = new THREE.Group();
+  const meshes: THREE.Mesh[] = []; src.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+  for (const m of meshes) {
+    const geo = m.geometry.clone(); geo.applyMatrix4(m.matrixWorld);
+    const p = geo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) { let y = p.getY(i) - bb.min.y; if (y > KEEP) y = KEEP + (y - KEEP) * k; p.setXYZ(i, p.getX(i) - cx, y0 + y, p.getZ(i) - cz); }
+    p.needsUpdate = true; geo.computeBoundingBox(); geo.computeBoundingSphere();
+    if (k !== 1) geo.computeVertexNormals();
+    const n = new THREE.Mesh(geo, m.material); n.castShadow = n.receiveShadow = true; n.name = m.name; g.add(n);
+  }
+  const top = y0 + Math.min(h, room);
+  if (roomH - top > 5) for (const dx of [-60, 60]) { const rod = new THREE.Mesh(new THREE.CylinderGeometry(4, 4, roomH - top, 8), steel); rod.position.set(dx, (top + roomH) / 2, 0); g.add(rod); }
+  return g;
+}
 function propModel(name: string): Promise<THREE.Object3D> {
   let p = propCache.get(name);
   if (!p) {
@@ -656,6 +695,15 @@ export async function buildKitchen(c: Candidate, d: Design, cat: KitchenCatalog,
         if (Math.abs(a - tt) < 80) a = tt - PL_EXT;
         if (Math.abs(b - tt) < 80) b = tt + PL_EXT;
       }
+      // 이 벽 줄 끝에 아일랜드(반도형)가 코너장으로 붙었으면 — 벽 줄 걸레받이를 아일랜드 앞 걸레받이 선까지 늘려 맞물리고 그 끝 측면판은 두지 않는다
+      //   (사용자 2026-11-18 「아일랜드로 코너장과 일반장이 연결되면 걸레받이도 같이 연결되어야해」 — s0: 왼쪽 벽 쿡탑장 끝에서 측면판으로 끊겼다)
+      let aJoin = false, bJoin = false;
+      if (isl && wall != null && isl.attached === wall && Math.abs(isl.frame.dir[0] * f.dir[0] + isl.frame.dir[1] * f.dir[1]) < 0.01) {
+        const tw = (u: number) => { const px = isl.frame.o[0] + isl.frame.n[0] * u - f.o[0], pz = isl.frame.o[1] + isl.frame.n[1] * u - f.o[1]; return px * f.dir[0] + pz * f.dir[1]; };
+        const t1 = tw(PLINTH_Z), t2 = tw(PLINTH_Z + SKIRT_T), lo = Math.min(t1, t2), hi = Math.max(t1, t2);
+        if (hi > b - 1 && lo - b < 300) { b = hi; bJoin = true; }
+        else if (lo < a + 1 && a - hi < 300) { a = lo; aJoin = true; }
+      }
       g.add(box(b - a, PLINTH, SKIRT_T, carcass, (a + b) / 2, PLINTH / 2, zf + SKIRT_T / 2));
       const ret = (x: number, sgn: 1 | -1) => {
         const z0 = isFix ? zf : 0, z1 = isFix ? 0 : zf + SKIRT_T;
@@ -664,8 +712,8 @@ export async function buildKitchen(c: Candidate, d: Design, cat: KitchenCatalog,
       const tallish = (it: Item) => it.level === 'tall';
       // 아일랜드(벽 없는 줄)는 끝이 EP 이거나 붙인 장이라 측면 걸레받이를 두지 않는다 — 뒤 FIX 줄은 EP 를 몰라 EP 자리에 측면이 생겼었다
       if (wall == null) continue;
-      if (!aSkip && !closed(a, 0, tallish)) ret(a, 1);
-      if (!bSkip && !closed(b, 1, tallish)) ret(b, -1);
+      if (!aSkip && !aJoin && !closed(a, 0, tallish)) ret(a, 1);
+      if (!bSkip && !bJoin && !closed(b, 1, tallish)) ret(b, -1);
     }
 
     // 서라운딩 — 상부장 · 키큰장 · 냉장고 윗장 위 천장까지 (앞판 + 끊긴 끝 측면)
@@ -760,13 +808,14 @@ export async function buildKitchen(c: Candidate, d: Design, cat: KitchenCatalog,
     group.add(g);
   }
 
-  // 아일랜드 쿡탑 — 천장형 후드(고른 후드가 천장형이 아니면 기본 천장형)
+  // 아일랜드 쿡탑 — 천장형 후드(고른 후드가 천장형이 아니면 기본 천장형). 상품 모델이 있으면 그것(HOOD_PROP), 없으면 형상
   const ihob = c.items.find((x) => x.tag === 'hob' && x.wall == null);
   if (ihob) {
     const sel = applianceOf('hood', d.appliance?.hood);
     const a = hoodKindOf(sel) === 'ceiling' ? sel : applianceOf('hood', ISLAND_HOOD_DEFAULT);
     const hg = frameGroup(ihob.frame, ihob.t + ihob.w / 2);
-    const h = ceilingHood(a, d.room.h); h.position.z = BASE_D / 2; hg.add(h);
+    const prop = a && HOOD_PROP[a.model];
+    const h = prop ? await islandHoodProp(prop, d.room.h) : ceilingHood(a, d.room.h); h.position.z = BASE_D / 2; hg.add(h);
     hg.userData.island = true;
     group.add(hg);
   }

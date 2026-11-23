@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { gltfLoader as loader } from './gltf';
 import DINING from './dining.json';
+import DINING_MATS from './dining-mats.json';
 import { WALL_T } from './room3d';
 import { wallFrame, wallLength, type Design } from './plan';
 import { shareTree } from './dispose';
@@ -20,6 +21,46 @@ export function diningOf(d: Design): DiningSet | undefined {
   return hit ?? DINING_SETS.find((x) => x.shape === c.shape && x.seats === c.seats) ?? DINING_SETS.find((x) => x.shape === c.shape);
 }
 
+/* 재질 종류 — 원본 GLB 재질은 이름이 「01_-_Default」 류라 종류를 알 수 없고 거칠기 0 ~ 0.22(거울)에 금속이 아닌 판에도 금속성 0.1 ~ 0.5 가 들어 있어
+ * 반사가 심했다(사용자 2026-11-17 「반사가 너무 심하고 가죽, 무광, 금속, 플라스틱, 고무 등의 재질을 적용」). 상품 이름 · 재질 이름 · 색 · 무늬 · 부품 크기로
+ * 종류를 나눈 표(src/dining-mats.json — 코드별 재질 이름 → 종류)를 읽어 종류마다 값을 준다. keep 은 금속 · 거칠기 무늬가 있는 원본 그대로 */
+type DiningMat = 'matte' | 'paint' | 'metal' | 'blackmetal' | 'gold' | 'ceramic' | 'wood' | 'leather' | 'fabric' | 'plastic' | 'rubber' | 'glass' | 'decal' | 'keep';
+const MAT_KIND = DINING_MATS as Record<string, Record<string, DiningMat>>;
+const MAT_PRESET: Record<Exclude<DiningMat, 'keep'>, { metal: number; rough: number }> = {
+  matte: { metal: 0, rough: 0.6 },        // 무광 도장 · 합판 · 흰 상판
+  paint: { metal: 0.1, rough: 0.45 },     // 도장한 금속 다리 · 프레임(샌드화이트 · 코튼화이트)
+  metal: { metal: 1, rough: 0.35 },       // 스테인리스 · 스틸 다리 · 나사(헤어라인)
+  blackmetal: { metal: 0.6, rough: 0.5 }, // 검은 분체 도장 금속
+  gold: { metal: 1, rough: 0.45 },        // 무광 골드
+  ceramic: { metal: 0, rough: 0.3 },      // 세라믹 · 포셀린 상판(무광 마감 — 거울 아님)
+  wood: { metal: 0, rough: 0.65 },        // 원목 · 무늬목(오일 · 무광)
+  leather: { metal: 0, rough: 0.5 },      // 가죽(은은한 광)
+  fabric: { metal: 0, rough: 0.92 },      // 패브릭
+  plastic: { metal: 0, rough: 0.45 },
+  rubber: { metal: 0, rough: 0.9 },       // 발굽 · 바닥 패드
+  glass: { metal: 0, rough: 0.05 },
+  decal: { metal: 0, rough: 0.7 },        // 바느질 · 무늬 덧층
+};
+function applyDiningMats(code: string, root: THREE.Object3D) {
+  const kinds = MAT_KIND[code];
+  if (!kinds) return;
+  const done = new Set<THREE.Material>();
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    for (const mt of [mesh.material].flat() as THREE.MeshStandardMaterial[]) {
+      if (done.has(mt) || !('roughness' in mt)) continue;
+      done.add(mt);
+      const k = kinds[mt.name];
+      if (!k || k === 'keep') continue;
+      const p = MAT_PRESET[k];
+      mt.metalness = p.metal; mt.roughness = p.rough;
+      mt.metalnessMap = null; mt.roughnessMap = null;
+      mt.needsUpdate = true;
+    }
+  });
+}
+
 const S = 0.001;
 const cache = new Map<string, Promise<THREE.Object3D>>();
 function model(code: string): Promise<THREE.Object3D> {
@@ -27,6 +68,7 @@ function model(code: string): Promise<THREE.Object3D> {
   if (!p) {
     p = loader.loadAsync(`${import.meta.env.BASE_URL}props/dining/${code}.glb`).then((g) => {
       g.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) m.castShadow = m.receiveShadow = true; });
+      applyDiningMats(code, g.scene);
       return shareTree(g.scene);     // 복제본들이 형상 · 재질 · 텍스처를 같이 쓴다
     });
     cache.set(code, p);

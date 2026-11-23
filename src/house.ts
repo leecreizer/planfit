@@ -12,7 +12,7 @@ export interface HouseOpening { id: string; wall: string; at: number; w: number;
 /** 방 — 중심선 다각형. blocked = 막힌 공간(도면의 X 표시처럼 천장까지 채운 덩어리 — 덕트 · 기둥 자리 등, 사용자 2026-11-16 「공간에 막힘을 선택하면 도면에 X된거처럼 공간을 막아줘」) */
 export interface HouseRoom { id: string; name: string; kind: RoomKind; poly: P2[]; blocked?: boolean }
 /** 도면에 그려진 부엌 — 상판 다각형들 · 싱크 · 쿡탑 기호 중심 · 냉장고 · 키큰장 자리 다각형 */
-export interface KitchenMarks { counter: P2[][]; sink?: P2; hob?: P2; fridge?: P2[] }
+export interface KitchenMarks { counter: P2[][]; sink?: P2; hob?: P2; fridge?: P2[]; /** 따로 선 아일랜드(도면 읽기가 2026-11-19 부터 줌 — 부엌 플래너는 그림에서 직접 읽은 것을 쓴다) */ island?: P2[][] }
 export interface HouseInfo {
   v: 1;
   /** 축척 mm / 이미지 픽셀 */
@@ -31,6 +31,14 @@ export interface HouseInfo {
   axis?: { x: [number, number][]; z: [number, number][]; scale: number };
   /** 가름선 — 벽은 아니지만 방을 가르는 선(벽 없이 트인 주방 · 거실 경계 등). 방을 다시 계산할 때 쓴다 */
   splits?: [P2, P2][];
+  /** 도면에서 읽은 방 이름 글자와 그 자리(mm) — 도면 읽기(floorplan)가 넣는다 */
+  labels?: { name: string; at: P2 }[];
+  /** 설비 공간(PS · AD) 후보 — 도면 그림에서 대각선 두 줄(X)이 그어진 이름 없는 칸(네모, 집 좌표). 부엌 플래너가 그림에서 읽어 넣는다(houseRead readShafts).
+   *  주방에 맞닿은 것이 있으면 공용 배기 덕트를 그 벽에 둔다(사용자 2026-11-19 설비 자리 검토 → 「수정해」) */
+  shafts?: P2[][];
+  /** 한 방 안의 구역 — 복도 · 통로를 거실에 합쳐도(한 공간) 상품 · 설비를 놓을 때는 구분한다: 거실 본체에는 TV · 에어컨 · 패널, 복도 · 통로는 비워 둔다.
+   *  room = 방 id, name = '거실'(본체) · '복도' · '통로'. 사용자 2026-11-19 「복도도 거실로 봐야함」 → 「상품을 정확하게 배치하려면 구분하는게 좋은가?」 */
+  zones?: { room: string; name: string; poly: P2[] }[];
   /** 읽을 때 남긴 알림 */
   notes: string[];
 }

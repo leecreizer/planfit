@@ -19,8 +19,10 @@ input { font: inherit; }
 
 #plan-box { position: absolute; left: 16px; bottom: 16px; width: min(440px, 46%); background: rgba(255,255,255,.96); border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.14); padding: 10px 12px 8px; z-index: 5; }
 #plan-box[hidden] { display: none; }
-.plan-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; margin-bottom: 4px; }
-.plan-head small { color: var(--mute); font-size: 11px; }
+.plan-head { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; min-width: 0; }
+/* 단추가 늘면(도면 · 설비) 머리가 좁아 제목 · 단추 글씨가 두 줄로 깨졌다(사용자 2026-11-18) — 제목 · 단추는 한 줄 고정, 안내 글만 줄여 말줄임 */
+.plan-head b { flex: none; white-space: nowrap; }
+.plan-head small { color: var(--mute); font-size: 11px; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plan-svg { width: 100%; height: 300px; display: block; touch-action: none; user-select: none; }
 #plan-box.sized { display: flex; flex-direction: column; } #plan-box.sized .plan-svg { flex: 1; height: auto; min-height: 0; }
 #plan-box.sized[hidden] { display: none; }
@@ -36,12 +38,21 @@ input { font: inherit; }
 #viewport.v2d #plan-flow { order: 1; margin: 0 0 6px; }
 #viewport.v2d #three { inset: auto; left: 16px; bottom: 16px; width: var(--inset-w); height: var(--inset-h); border-radius: 12px; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.18); z-index: 5; background: #e9edf0; }
 #viewport.v2d #item-info { max-height: calc(100% - 48px - var(--inset-h)); }
-.plan-zoom { margin-left: auto; display: flex; gap: 4px; }
-.plan-zoom button { border: 1px solid var(--line); background: #fff; border-radius: 6px; min-width: 24px; height: 22px; font-size: 12px; padding: 0 6px; }
+.plan-zoom { margin-left: auto; display: flex; gap: 4px; flex: none; }
+.plan-zoom button { border: 1px solid var(--line); background: #fff; border-radius: 6px; min-width: 24px; height: 22px; font-size: 12px; padding: 0 6px; white-space: nowrap; flex: none; }
 /* 창 크기 손잡이 — 창이 왼쪽 아래에 붙어 있으므로 오른쪽 위 모서리 */
 .plan-resize { position: absolute; right: 2px; top: 2px; width: 14px; height: 14px; cursor: nesw-resize; border-top: 2px solid #999; border-right: 2px solid #999; border-radius: 0 6px 0 0; }
 .p-floor { fill: #fbfaf7; }
 .p-wall { fill: #575a5e; }
+/* 집 모드(도면에서 가져온 집) — 방 · 막힌 칸 · 문 · 창 · 방 이름 */
+.p-hroom { stroke: none; }
+.p-hblock { stroke: #575a5e; stroke-width: 20; }
+.p-hgap { fill: #fff; }
+.p-hwin { stroke: #4f8fd6; stroke-width: 40; }
+.p-hdoor { stroke: #6b6f75; stroke-width: 20; fill: none; }
+.p-overlay { opacity: 0.45; mix-blend-mode: multiply; }
+.plan-zoom #pz-ovl.on { background: #111; color: #fff; border-color: #111; }
+.p-hname { font-size: 240px; text-anchor: middle; dominant-baseline: middle; fill: #8a8378; font-weight: 700; pointer-events: none; }
 .p-side { fill: color-mix(in srgb, var(--c) 14%, #fff); stroke: color-mix(in srgb, var(--c) 60%, #fff); stroke-width: 30; }
 .p-sidelabel { font-size: 200px; fill: #333; text-anchor: middle; dominant-baseline: middle; font-weight: 700; }
 .p-counter { fill: #e7e2d8; stroke: #b9b1a2; stroke-width: 12; }
@@ -108,9 +119,6 @@ input { font: inherit; }
 #panel h2 i { font-style: normal; width: 20px; height: 20px; border-radius: 50%; background: #111; color: #fff; font-size: 12px; display: grid; place-items: center; }
 #panel h2 small { color: var(--mute); font-size: 12px; font-weight: 400; }
 
-.size3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.size3 label { display: flex; flex-direction: column; font-size: 12px; color: var(--sub); gap: 4px; }
-.size3 input { border: 1px solid #ddd; height: 40px; padding: 0 10px; font-size: 15px; border-radius: 6px; }
 
 .cards { display: grid; gap: 8px; }
 .cards.five { grid-template-columns: repeat(5, 1fr); }
@@ -388,7 +396,8 @@ input { font: inherit; }
 
 /* 설계 파일 · 되돌리기 — 제목 아래 한 줄 */
 .file-bar { display: flex; align-items: center; gap: 6px; margin: 4px 0 10px; }
-.file-bar .btn-mini { margin-left: 0; }
+.file-bar .btn-mini { margin-left: 0; white-space: nowrap; flex: none; padding-left: 9px; padding-right: 9px; }   /* 도면 불러오기 단추가 늘어 글자가 두 줄로 갈렸다 */
+.file-bar { flex-wrap: wrap; row-gap: 6px; }
 .file-bar .btn-mini.light + .btn-mini { margin-left: 0; }
 .file-bar .fb-sep { flex: 1; }
 .file-bar .btn-mini:disabled { opacity: 0.35; cursor: default; }
@@ -451,3 +460,16 @@ input { font: inherit; }
 /* WebGPU 장치가 끊겼을 때 — 다시 불러오기 안내(three 는 끊기면 3D 를 다시 그리지 않는다) */
 #gpu-lost { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 20; background: rgba(17,17,17,.9); color: #fff; font-size: 14px; padding: 14px 18px; border-radius: 12px; display: flex; gap: 12px; align-items: center; }
 #gpu-lost button { border: 0; background: #fff; color: #111; border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+/* 도면 편집 — 2D 평면도 자리에 도면 생성기 편집기(houseEditor.ts) */
+.hedit { position: absolute; inset: 0; z-index: 3; background: #eef0f3; border-radius: inherit; overflow: hidden; }
+.hedit[hidden] { display: none; }
+.hedit-cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.hedit-bar { position: absolute; left: 12px; right: 84px; top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hedit-bar button { flex: none; white-space: nowrap; padding: 6px 11px; border-radius: 8px; border: 1px solid #bbb; background: #fff; color: #222; font-size: 13px; cursor: pointer; }
+.hedit-bar button.on { background: #111; color: #fff; border-color: #111; }
+.hedit-bar .hedit-apply { margin-left: auto; background: #2f6bff; border-color: #2f6bff; color: #fff; font-weight: 600; }
+.hedit-info { position: absolute; left: 12px; top: 54px; right: 84px; font-size: 12px; color: #555; pointer-events: none; }
+.hedit-status { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); background: #111d; color: #fff; padding: 6px 12px; border-radius: 8px; font-size: 13px; pointer-events: none; max-width: 70%; }
+.hedit-status[hidden] { display: none; }
+.hedit-float.hedit-off { display: none !important; }
+#plan-box.editing > .plan-head small { visibility: hidden; }

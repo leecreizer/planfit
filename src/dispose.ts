@@ -9,9 +9,16 @@ const SHARED = new WeakSet<object>();
 export function shared<T extends object>(o: T): T { SHARED.add(o); return o; }
 export const isShared = (o: object) => SHARED.has(o);
 
+/** 재질이 쓰는 텍스처 — 장면 공용(환경맵 envMap · 렌더 타깃 텍스처)은 빼고. 라이트맵 사본 재질에 장면 실내 환경맵(PMREM)이 envMap 으로 걸려 있어
+ *  방을 다시 지을 때(disposeRoom) 그 환경맵까지 지웠다 — 그 뒤 모든 재질이 지워진 환경맵(「Destroyed texture PMREM.cubeUv used in a submit」)을 써서
+ *  환경광이 빠지고 화면이 어두웠다(사용자 브라우저 기록 2026-11-20 ~ 23, 사용자 「라이트맵이 왜 어둡게 나오지?」) */
 function texturesOf(m: THREE.Material): THREE.Texture[] {
   const out: THREE.Texture[] = [];
-  for (const k in m) { const v = (m as unknown as Record<string, unknown>)[k] as THREE.Texture | undefined; if (v && v.isTexture) out.push(v); }
+  for (const k in m) {
+    if (k === 'envMap') continue;
+    const v = (m as unknown as Record<string, unknown>)[k] as (THREE.Texture & { isRenderTargetTexture?: boolean }) | undefined;
+    if (v && v.isTexture && !v.isRenderTargetTexture) out.push(v);
+  }
   return out;
 }
 /** GLB 등 캐시에 넣는 묶음 — 안의 형상 · 재질 · 텍스처를 모두 공유로 */

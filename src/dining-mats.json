@@ -1,0 +1,326 @@
+{
+ "BGID01608": {
+  "02_-_Default": "matte"
+ },
+ "BGID01610": {
+  "01_-_Default": "matte"
+ },
+ "BGID01733": {
+  "도노6000_상판엣지": "ceramic",
+  "도노6000_상판_BP_BGID01733": "ceramic",
+  "도노6000_다릿발01": "blackmetal",
+  "도노6000_다릿발나사": "metal",
+  "도노6000_다릿발": "blackmetal"
+ },
+ "BGID01753": {
+  "01_-_Default": "wood",
+  "03_-_Default": "rubber"
+ },
+ "BGID01892": {
+  "20_-_Default": "blackmetal"
+ },
+ "BGID01894": {
+  "19_-_Default": "keep"
+ },
+ "BGID01895": {
+  "BGID01895": "matte"
+ },
+ "BGID01906": {
+  "01_-_Default": "matte"
+ },
+ "BGID01907": {
+  "01_-_Default": "matte"
+ },
+ "BGID01952": {
+  "04_-_Default": "ceramic",
+  "01_-_Default": "wood",
+  "03_-_Default": "rubber"
+ },
+ "BGID01958": {
+  "04_-_Default": "ceramic",
+  "01_-_Default": "wood",
+  "03_-_Default": "rubber"
+ },
+ "BGID01959": {
+  "04_-_Default": "ceramic",
+  "01_-_Default": "wood",
+  "03_-_Default": "rubber"
+ },
+ "BGID02078": {
+  "04-_Default": "ceramic",
+  "02_-_Default": "ceramic",
+  "01-_Default": "wood",
+  "03_-_Default": "matte"
+ },
+ "BGID02079": {
+  "04-_Default": "ceramic",
+  "02_-_Default": "ceramic",
+  "05_-_Default": "keep"
+ },
+ "BGID02104": {
+  "BGID02192_상판": "ceramic",
+  "BGID02192_다릿발": "blackmetal",
+  "BGID02192_glass": "glass"
+ },
+ "BGID02108": {
+  "06-_Default": "ceramic",
+  "03_-_Default": "blackmetal",
+  "02_-_Default": "wood",
+  "05_-_Default": "ceramic",
+  "04_-_Default": "ceramic"
+ },
+ "BGID02128": {
+  "Black_matte_stainless_재질_BP_BGID02128": "wood",
+  "Material__25": "glass"
+ },
+ "BGID02275": {
+  "01_-_Default": "wood",
+  "04_-_Default": "blackmetal",
+  "02_-_Default": "wood"
+ },
+ "BGID02278": {
+  "01_-_Default": "matte",
+  "04_-_Default": "blackmetal",
+  "02_-_Default": "wood"
+ },
+ "BGID02280": {
+  "05_-_Default": "matte",
+  "03_-_Default": "matte",
+  "04_-_Default": "rubber",
+  "02_-_Default": "wood"
+ },
+ "BGID02297": {
+  "02_-_Default": "matte",
+  "03_-_Default": "wood"
+ },
+ "BGID02307": {
+  "02_-_Default": "matte",
+  "01_-_Default": "metal"
+ },
+ "BGID02313": {
+  "02_-_Default": "matte",
+  "01_-_Default": "metal"
+ },
+ "BGID02314": {
+  "02_-_Default": "matte",
+  "01_-_Default": "metal"
+ },
+ "BGID02324": {
+  "02_-_Default": "matte"
+ },
+ "BGID02325": {
+  "02_-_Default": "matte"
+ },
+ "BGID02330": {
+  "밀란302_메이식탁_화이트상판": "matte",
+  "밀란302_메이식탁_white_steel": "paint",
+  "밀란302_메이식탁_oak": "wood"
+ },
+ "BGID02331": {
+  "밀란302_메이식탁_화이트상판": "matte",
+  "밀란302_메이식탁_wood": "wood"
+ },
+ "BGID02332": {
+  "03_-_Default": "matte",
+  "04_-_Default": "metal"
+ },
+ "BGID02338": {
+  "01_-_Default": "matte",
+  "03_-_Default": "matte",
+  "04_-_Default": "metal"
+ },
+ "BGID02340": {
+  "03_-_Default": "matte",
+  "04_-_Default": "metal"
+ },
+ "BGID02342": {
+  "03_-_Default": "matte",
+  "04_-_Default": "metal",
+  "01_-_Default": "matte"
+ },
+ "BGID02356": {
+  "칼라카타_오로": "ceramic",
+  "metal_무광": "gold",
+  "Black_matte_stainless_재질_BP_BGID02356": "matte"
+ },
+ "BGID02358": {
+  "도노6000_마블상판엣지": "ceramic",
+  "도노6000_마블상판_BP_BGID02358": "ceramic",
+  "도노6000_코튼화이트01": "ceramic",
+  "도노6000_코튼화이트나사": "metal",
+  "도노6000_코튼화이트다릿발": "paint"
+ },
+ "BGID02381": {
+  "도노6000_상판엣지": "ceramic",
+  "도노6000_상판_BP_BGID02381": "ceramic",
+  "도노6000_코튼화이트01": "ceramic",
+  "도노6000_코튼화이트나사": "metal",
+  "도노6000_코튼화이트다릿발": "paint"
+ },
+ "BGID02382": {
+  "도노6000_상판엣지": "ceramic",
+  "도노6000_상판_BP_BGID02382": "ceramic",
+  "도노6000_코튼화이트01": "ceramic",
+  "도노6000_코튼화이트나사": "metal",
+  "도노6000_코튼화이트다릿발": "paint"
+ },
+ "BGID02414": {
+  "인칸토세라믹_블랙_BP_BGID02414": "keep",
+  "베이지": "ceramic"
+ },
+ "BGID02417": {
+  "그레이": "ceramic",
+  "인칸토세라믹_블랙_BP_BGID02417": "keep"
+ },
+ "BGID02418": {
+  "베이지": "ceramic",
+  "인칸토세라믹_블랙_BP_BGID02418": "keep"
+ },
+ "BGID02421": {
+  "그레이": "ceramic",
+  "인칸토세라믹_블랙_BP_BGID02421": "keep"
+ },
+ "BGID02426": {
+  "베이지": "ceramic",
+  "인칸토세라믹_실버_BP_BGID02426": "keep"
+ },
+ "BGID02427": {
+  "트리바티노": "ceramic",
+  "인칸토세라믹_실버_BP_BGID02427": "keep"
+ },
+ "BGID02430": {
+  "인칸토세라믹_실버_BP_BGID02430": "keep",
+  "베이지": "ceramic"
+ },
+ "BGID02434": {
+  "베이지": "ceramic",
+  "인칸토세라믹_실버_BP_BGID02434": "keep"
+ },
+ "BGID02451": {
+  "Material__28": "ceramic",
+  "Material__26": "paint",
+  "Bolt": "metal"
+ },
+ "BGID02453": {
+  "Material__28": "ceramic",
+  "Material__26": "paint",
+  "Bolt": "metal"
+ },
+ "BGID02455": {
+  "BGID02455_상판": "ceramic",
+  "BGID02455_다릿발": "paint",
+  "BGID02455_나사": "metal"
+ },
+ "BGID02457": {
+  "marble": "ceramic",
+  "wood": "wood",
+  "Material__76": "ceramic",
+  "Material__31": "metal",
+  "bolt_black": "metal",
+  "under_white": "ceramic"
+ },
+ "BGID02459": {
+  "marble": "ceramic",
+  "wood": "wood",
+  "Material__76": "ceramic",
+  "Material__31": "metal",
+  "bolt_black": "metal",
+  "under_white": "ceramic"
+ },
+ "BGID02472": {
+  "01_-_Default": "ceramic",
+  "02_-_Default": "wood"
+ },
+ "BGID02473": {
+  "01_-_Default": "ceramic",
+  "02_-_Default": "wood"
+ },
+ "BGID02476": {
+  "02_-_Default": "wood",
+  "01_-_Default": "ceramic"
+ },
+ "BGID02537": {
+  "metal_white": "paint",
+  "steel": "metal",
+  "Black_matte_stainless_재질_BP_BGID02537": "blackmetal"
+ },
+ "BGID02541": {
+  "Material__114": "ceramic",
+  "metal_white": "paint",
+  "steel": "metal",
+  "Black_matte_stainless_재질_BP_BGID02541": "blackmetal"
+ },
+ "BHID00850": {
+  "밀란302메이_의자큐션재질": "fabric",
+  "01_-_Default": "wood"
+ },
+ "BHID00955": {
+  "유로503디아고_스톤베이지": "fabric",
+  "유로503디아고_다릿발BK_BP_BHID00955": "blackmetal"
+ },
+ "BHID00982": {
+  "04_-_Default": "fabric",
+  "01_-_Default": "matte"
+ },
+ "BHID01074": {
+  "03_-_Default": "fabric",
+  "04_-_Default": "metal",
+  "01_-_Default": "matte",
+  "02_-_Default": "rubber"
+ },
+ "BHID01140": {
+  "07_-_Default": "fabric",
+  "05_-_Default": "matte",
+  "06_-_Default": "wood",
+  "04_-_Default": "rubber"
+ },
+ "BHID01180": {
+  "04_-_Default": "blackmetal",
+  "Black_matte_stainless_재질_BP_BHID01180": "leather",
+  "05_-_Default": "rubber",
+  "08_-_Default": "decal",
+  "07_-_Default": "decal"
+ },
+ "BHID01182": {
+  "Black_matte_stainless_재질_BP_BHID01182": "leather",
+  "BHID01182_다릿발": "metal",
+  "BHID01182_bk": "rubber",
+  "BHID01182_스티치02": "decal"
+ },
+ "BHID01186": {
+  "02_-_Default": "fabric",
+  "01_-_Default": "wood"
+ },
+ "BHID01187": {
+  "02_-_Default": "fabric",
+  "01_-_Default": "wood"
+ },
+ "BHID01214": {
+  "07_-_Default": "matte",
+  "02_-_Default": "blackmetal",
+  "fabric_BP_BHID01214": "fabric",
+  "04_-_Default": "metal",
+  "06_-_Default": "decal"
+ },
+ "BHID01249": {
+  "01_-_Default": "fabric"
+ },
+ "BHID01300": {
+  "Black_matte_stainless_재질_BP_BHID01300": "fabric"
+ },
+ "BHID01430": {
+  "Black_matte_stainless_재질_BP_BHID01430": "fabric",
+  "body": "paint",
+  "bolt": "metal",
+  "Material__5": "rubber"
+ },
+ "BHID01451": {
+  "베이지_BP_BHID01451": "fabric",
+  "05_-_Default": "blackmetal"
+ },
+ "BHID01477": {
+  "BHID01477_쿠션_BP_BHID01477": "fabric",
+  "BHID01477_wood": "wood",
+  "BHID01477_bk": "rubber"
+ }
+}

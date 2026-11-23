@@ -63,8 +63,8 @@ export function hoodKindOf(a: Appliance | undefined): HoodKind {
   if (/천정|천장|아일랜드/.test(t)) return 'ceiling';
   return 'builtin';
 }
-/** 아일랜드 쿡탑 위 기본 후드 — 고른 후드가 천장형이 아니면 */
-export const ISLAND_HOOD_DEFAULT = 'HDC-HSSI136H';
+/** 아일랜드 쿡탑 위 기본 후드 — 고른 후드가 천장형이 아니면. 스테인리스 제니스(사용자 2026-11-18 「흰색 후드인데 고급 금속 재질의 상품」, 예전 한샘 필로스 WH) */
+export const ISLAND_HOOD_DEFAULT = 'HDC-ZN330';
 export const APPLIANCE_DEFAULT: Partial<Record<ApplianceCat, string>> = { hob: 'CIR-KM7564FR', sink: 'SSU-CQ820', hood: 'HDB-HSBI290T', dish: 'DWB-HS7160MD' };
 export const applianceOf = (cat: ApplianceCat, model?: string) =>
   APPLIANCES.find((a) => a.cat === cat && a.model === (model ?? APPLIANCE_DEFAULT[cat])) ?? APPLIANCES.find((a) => a.cat === cat && a.model === APPLIANCE_DEFAULT[cat]);

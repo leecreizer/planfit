@@ -64,6 +64,24 @@ export const OPENING_INFO: Record<OpeningKind, { label: string; w: number; h: nu
   bump: { label: '돌출', w: 600, h: 2400, sill: 0, into: 400, minW: 100, maxW: 6000, color: '#9a9a9a' },
   open: { label: '트임', w: 1200, h: 2100, sill: 0, minW: 400, maxW: 6000, color: '#c8b28a' },
 };
+export type MmRect = { x0: number; z0: number; x1: number; z1: number };
+/** 사각형 빼기 — r 에서 c 를 뺀 조각(최대 4) */
+export function rectMinus(r: MmRect, c: MmRect): MmRect[] {
+  if (c.x1 <= r.x0 || c.x0 >= r.x1 || c.z1 <= r.z0 || c.z0 >= r.z1) return [r];
+  const out: MmRect[] = [];
+  if (c.z0 > r.z0) out.push({ ...r, z1: c.z0 });
+  if (c.z1 < r.z1) out.push({ ...r, z0: c.z1 });
+  const z0 = Math.max(r.z0, c.z0), z1 = Math.min(r.z1, c.z1);
+  if (c.x0 > r.x0) out.push({ x0: r.x0, x1: c.x0, z0, z1 });
+  if (c.x1 < r.x1) out.push({ x0: c.x1, x1: r.x1, z0, z1 });
+  return out.filter((q) => q.x1 - q.x0 > 1 && q.z1 - q.z0 > 1);
+}
+/** 집 모드 바닥 · 천장 — 방 사각형에서 돌출 자리를 뺀 조각(돌출 자리는 집 3D 의 다른 방이 그린다) */
+export function floorCells(d: Design): MmRect[] {
+  let cells: MmRect[] = [{ x0: 0, z0: 0, x1: d.room.w, z1: d.room.d }];
+  if (d.house) for (const b of bumpRects(d)) cells = cells.flatMap((q) => rectMinus(q, b));
+  return cells;
+}
 /** 돌출이 차지하는 바닥 사각형(엔진 좌표 mm) — 장 · 상판 · 설비가 피한다 */
 export function bumpRects(d: Design): { wall: WallId; x0: number; z0: number; x1: number; z1: number }[] {
   const out: { wall: WallId; x0: number; z0: number; x1: number; z1: number }[] = [];
@@ -124,8 +142,23 @@ export const CLEAR_LIMITS: Record<keyof Clearance, [number, number]> = { front: 
 export const clearOf = (d: Pick<Design, 'clear'>): Clearance => ({ ...CLEAR_DEFAULT, ...(d.clear ?? {}) });
 
 /** 설비 인입점 — 배수구 · 급수 인입 · 난방 분배기(바닥) / 분전반 · 가스 인입 · 공용 배기 덕트 · 보일러(벽) */
-export type InletKey = 'drain' | 'water' | 'manifold' | 'panel' | 'gas' | 'duct' | 'boiler';
+export type InletKey = 'drain' | 'water' | 'manifold' | 'panel' | 'gas' | 'duct' | 'boiler' | 'comm' | 'erv';
 /** 사용자가 옮긴 자리 — 부엌 좌표(mm) · 바닥에서 높이(벽 인입점 · 콘센트만) */
+/** 집의 벽 위 한 점 — p = 벽 면 위 자리(부엌 좌표), n = 방 안쪽 법선 */
+export interface HouseSpot { p: [number, number]; n: [number, number] }
+/** 에어컨 실외기(멀티형 한 대) 몸통 — 폭 · 깊이 · 높이 · 벽에서 띄움(mm). 흔한 가정용 멀티 실외기 크기를 따른 가정값(제조사 설치 기준 미확인) */
+export const OUTDOOR_UNIT = { w: 940, d: 330, h: 1100, gap: 100 };
+/** 방의 천장형 에어컨 가운데 · 바람 나오는 쪽 — 창문 앞 자리(acC)가 없으면(예전 저장본) 방 가운데, 그것도 없으면 에어컨 벽 자리 */
+export function houseAcAt(rm: { c?: [number, number]; acC?: HouseSpot; ac: HouseSpot }): HouseSpot {
+  return rm.acC ?? { p: rm.c ?? rm.ac.p, n: rm.ac.n };
+}
+/** 방의 천장 환기구 자리 — 방 가운데. 에어컨이 창문 앞에 있으면 그 가운데에서 방 안쪽으로 900 이상 떨어지게 밀고, 에어컨이 방 가운데면(예전 저장본) 옆으로 900 */
+export function houseVentAt(rm: { c?: [number, number]; acC?: HouseSpot; ac: HouseSpot }): [number, number] {
+  const rc = rm.c ?? rm.ac.p, a = rm.acC;
+  if (!a) return [rc[0] + 900, rc[1]];
+  const dd = (rc[0] - a.p[0]) * a.n[0] + (rc[1] - a.p[1]) * a.n[1];
+  return dd >= 900 ? rc : [rc[0] + a.n[0] * (900 - dd), rc[1] + a.n[1] * (900 - dd)];
+}
 export interface MepPin { x: number; z: number; y?: number }
 export interface MepCfg { inlets?: Partial<Record<InletKey, MepPin>>; outlets?: (MepPin & { id: string })[] }
 
@@ -148,6 +181,8 @@ export interface Design {
   hobRot?: number;
   /** 냉장고장 · 키큰장 묶음 자리 — 그 벽 줄의 시작(마주 보면 왼쪽) · 끝(오른쪽). 없으면 자동 */
   fridgeAt?: { wall: WallId; end: 'start' | 'end' };
+  /** 도면에서 읽은 키큰장 상자(냉장고 + 냉장고장 + 키큰장) 길이(mm) — 냉장고장 옆 키큰장을 이 길이 안에서 채운다. 냉장고장 자리(fridgeAt)를 바꾸면 지운다 */
+  tallLen?: number;
   /** 냉장고 — twin = 비스포크 1도어 2대(1200 자리 + 냉장고 윗장, 기본) · sbs = 양문형(1100 자리) · quad = 4도어(1280 자리) · builtin = 원본 빌트인 냉장고장(T콤비 600) */
   fridgeKind?: 'twin' | 'sbs' | 'quad' | 'builtin';
   /** 코너 팬트리장 — 켜면 코너 하나에 코너장 대신 원본 T코너팬트리(유로 계열만). 끄면 수납 많이 스타일에서만 자동으로 시도 */
@@ -163,6 +198,12 @@ export interface Design {
   clear?: Partial<Clearance>;
   /** 설비 — 사용자가 옮긴 인입점(부엌 좌표 mm 그대로, 그릴 때 가장 가까운 알맞은 벽 · 바닥에 붙인다) · 따로 놓은 일반 콘센트. 없으면 자동 */
   mep?: MepCfg;
+  /** 주방과 문으로 이어진 집의 다른 공간(다용도실 · 발코니 · 그 밖의 칸) — 도면 불러오기가 넣는다. poly = 그 공간 다각형(부엌 좌표, 벽 중심선), inset = 벽 두께 절반.
+   *  설비(mep mountWalls)가 그 안쪽 벽 면에 보일러 · 가스 인입을 붙인다(사용자 2026-11-19 「부엌과 연결된 공간이 있으면 거기에 배치해야돼」) */
+  mepRooms?: { name: string; poly: [number, number][]; inset: number }[];
+  /** 집 전체 설비 자리(부엌 좌표) — 도면 불러오기가 방마다 잡는다: 침실 · 거실의 에어컨(바깥벽) · 랜/TV 단자 · 온도조절기(문 옆), 욕실 환기구(가까운 설비 공간으로).
+   *  설비(mep)가 이 자리에 그린다. 사용자 2026-11-19 「욕실 환기구 방별 에어컨 전기 및 설비도 추가해」 · 「통신 단자는 TV 놓는곳과 각 방 랜선」 · 「보일러 제어 패널도 추가해」 */
+  houseMep?: { rooms: { name: string; kind: string; /** 방(거실은 본체 구역) 가운데 — 예전 저장본에는 없다 */ c?: [number, number]; /** 천장형 에어컨 가운데(천장) — n = 바람 나오는 쪽(방 안쪽). win = 창문 앞에 놓았나(창을 못 찾으면 바깥벽 앞). 예전 저장본에는 없다 */ acC?: HouseSpot & { win?: boolean }; ac: HouseSpot; lan: HouseSpot; thermo?: HouseSpot }[]; baths: { name: string; c: [number, number]; shaft?: [number, number] }[]; /** 실외기 — p = 몸통 가운데(바닥), n = 벽에서 방 안쪽. where = 놓은 공간(실외기실 · 발코니 · 이름 없는 공간). 예전 저장본 · 놓을 곳이 없는 집에는 없다 */ outdoor?: HouseSpot & { where: string } };
   /** 상부장 하나를 유리장으로(카탈로그 유리 벽장 포인트) */
   glassAccent?: boolean;
   /** 냉장고 패널 색 — 삼성 비스포크 패널(FRIDGE_COLORS 키). 없으면 코타 화이트 */
@@ -188,8 +229,12 @@ export interface Design {
   lamps?: Record<number, LampPos>;
   /** 평면도에서 읽은 집 한 채 — 있으면 집 모드(집 전체 3D, 거실 상자 대신 집의 방들). 사용자 2026-11-16 「도면 이미지를 입력받아서 바로 3D 공간을 만들고」 */
   house?: HouseInfo;
+  /** 집 모드 — 가져온 평면도 그림(data URL). 평면도에 겹쳐 보기 — 그림 화소 × house.axis 비율 = 집 좌표(mm). 사용자 2026-11-18 「평면도에 도면 겹쳐보이기 기능」 */
+  houseImg?: string;
   /** 집 모드 — 엔진 원점(부엌 방 안쪽 왼쪽 위 모서리)의 집 좌표(mm). 엔진 좌표 = 집 좌표 − houseAt */
   houseAt?: { x: number; z: number };
+  /** 집 모드 기본 마감(마루 · 벽지)을 채웠나 — houseSurfDefaults */
+  houseSurf?: boolean | 2;
   /** 가전 — 카탈로그 모델기호(쿡탑 · 후드 · 싱크볼 · 수전 · 식기세척기 · 오븐). 없으면 기본 */
   appliance?: Partial<Record<'hob' | 'hood' | 'sink' | 'faucet' | 'dish' | 'oven', string>>;
   openings: Opening[];
@@ -269,6 +314,8 @@ export function wallLine(d: Design, w: AnyWall): WallLine | null {
  *  off = 이 벽 t 0 이 이어진 벽 시작에서 떨어진 거리, L = 전체 길이, parts = 이어진 벽(진행 방향 순서), band = 더한 어깨 벽 두께(0 · 150) */
 export function wallRun(d: Design, w: AnyWall): { off: number; L: number; parts: AnyWall[]; band: number } {
   const own = wallLine(d, w)?.L ?? 0, ow = d.openWall;
+  // 집 모드 — 도면 벽이 실제로 있는 구간 끝에서 끝까지(트임 · 돌출 자리 빼고). 거실 어깨 · 문턱 두께는 없다
+  if (d.house && w < 4) { const sp = houseWallSpans(d, w as WallId); if (!sp.length) return { off: 0, L: own, parts: [w], band: 0 }; return { off: -sp[0][0], L: sp[sp.length - 1][1] - sp[0][0], parts: [w], band: 0 }; }
   if (ow == null) return { off: 0, L: own, parts: [w], band: 0 };
   const lv = livingOf(d), T = WALL_THICK, ka = prevWall(ow), kb = nextWall(ow);
   // a 쪽 — 부엌 벽(트인 쪽으로 진행) → 문턱 → 거실 11(거실 안쪽으로 진행)
@@ -283,8 +330,24 @@ export function wallRun(d: Design, w: AnyWall): { off: number; L: number; parts:
 /** 장을 놓을 수 있는 벽 구간 [시작, 끝] — 부엌 옆 벽은 트인 쪽 끝에서 거실과 이어지는 곳 두께(150)까지 더. 그 쪽에 날개벽(돌출 벽)이 있으면 그대로.
  *  거실 어깨 벽이 있든 거실 벽이 그대로 이어지든 같다 — 이 전체 길이를 한 공간으로 보고 자동 배치한다. 트인 쪽이 벽 진행 시작이면 시작이 -150
  *  (사용자 2026-11-11 「거실과 부엌 연결되는 곳의 두께많금 장도 추가로 배치」 · 「벽이 돌출된 상태가 아니면 이 전체 공간 길이로 보고 자동배치」) */
+/** 집 모드 — 엔진 벽(사각형 변) 위에서 도면 벽이 실제로 있는 구간들. 천장까지 트인 곳(벽 없음)과 돌출(다른 방) 자리를 뺀다.
+ *  집 모드가 아니면 벽 전체 한 구간. 사용자 2026-11-18 「평면도에는 아직 옛날 공간과 벽 정보가 남아있어」 */
+export function houseWallSpans(d: Design, w: WallId): [number, number][] {
+  const L = wallLength(d.room, w);
+  let out: [number, number][] = [[0, L]];
+  if (!d.house) return out;
+  for (const o of d.openings) {
+    if (o.wall !== w) continue;
+    const gone = o.kind === 'bump' ? (o.into ?? 0) > 0 : o.kind === 'open' && o.sill <= 0 && o.h >= d.room.h - 1;
+    if (!gone) continue;
+    out = out.flatMap(([a, b]) => (o.t + o.w <= a || o.t >= b ? [[a, b]] : [[a, Math.min(b, o.t)], [Math.max(a, o.t + o.w), b]]) as [number, number][]).filter(([a, b]) => b - a > 1);
+  }
+  return out;
+}
 export function cabSpan(d: Design, w: WallId): [number, number] {
   const L = wallLength(d.room, w), ow = d.openWall;
+  // 집 모드 — 거실 어깨 벽이 없다. 도면 벽이 실제로 있는 구간 끝에서 끝까지(트임 · 돌출 자리 빼고, 교차 벽 두께 포함)
+  if (d.house) { const sp = houseWallSpans(d, w); return sp.length ? [sp[0][0], sp[sp.length - 1][1]] : [0, L]; }
   if (ow == null) return [0, L];
   if (w === prevWall(ow) && !(d.wing.a > 0)) return [0, L + WALL_THICK];
   if (w === nextWall(ow) && !(d.wing.b > 0)) return [-WALL_THICK, L];
@@ -346,11 +409,16 @@ export function newOpening(kind: OpeningKind, r: Room, wall: WallId, t?: number)
   return { id: newId('o'), kind, wall, t: t ?? Math.max(100, (L - w) / 2), w, h: kind === 'bump' ? r.h : i.h, sill: i.sill, depth: i.depth, ...(i.into ? { into: i.into } : {}) };
 }
 
+/** 집 모드의 트인 쪽 돌출인가 — 설계 정리가 옮기면 안 되는 것 */
+const isHouseBump = (o: Opening, d: Design) => !!d.house && o.kind === 'bump' && o.wall === d.openWall;
 /** 개구부를 벽 안으로 (끝에서 50 띄움). 붙은 벽이 없어졌으면(거실을 없앰 · 그 벽을 트인 쪽으로) 부엌 벽으로 */
 export function clampOpening(o: Opening, d: Design) {
   const r = d.room;
-  if (!wallLine(d, o.wall)) o.wall = d.openWall != null ? nextWall(d.openWall) : 0;
-  const L = wallLine(d, o.wall)!.L;
+  // 집 모드(도면을 불러온 집)에서 트인 쪽의 돌출은 그대로 둔다 — 주방 네모 안으로 들어온 이웃 방 칸(발코니 등)이라 그 벽에 있어야 옆 벽 끝을 막는다.
+  //   예전엔 「붙은 벽이 없어졌다」고 보고 옆 벽으로 옮겨, 장이 발코니 벽을 뚫고 놓였다(사용자 2026-11-19)
+  const houseBump = isHouseBump(o, d);
+  if (!houseBump && !wallLine(d, o.wall)) o.wall = d.openWall != null ? nextWall(d.openWall) : 0;
+  const L = houseBump ? wallLength(r, o.wall as WallId) : wallLine(d, o.wall)!.L;
   const i = OPENING_INFO[o.kind];
   // 돌출은 벽 끝(구석)까지 붙을 수 있다 — 이웃 방 모서리는 대개 구석에 있다
   const gap = o.kind === 'bump' ? 0 : 50;
@@ -378,17 +446,44 @@ export function defaultDesign(): Design {
   };
 }
 
+/** 설계 값은 mm 정수로 — 장 자리 · 폭이 소수점으로 나오지 않게. 끌어 옮긴 자리(4909.9995) · 도면에서 잰 길이 · 벽 두께 절반(57.5) 같은 값이 설계에 남으면
+ *  장이 그 값을 그대로 물려받는다. 사용자 2026-11-19 「장은 소수점으로 설계되면 안돼」 */
+export function roundDesign(d: Design): Design {
+  const R = Math.round;
+  d.room = { ...d.room, w: R(d.room.w), d: R(d.room.d), h: R(d.room.h) };
+  if (d.wing) d.wing = { a: R(d.wing.a), b: R(d.wing.b) };
+  for (const o of d.openings ?? []) { o.t = R(o.t); o.w = R(o.w); o.h = R(o.h); o.sill = R(o.sill); if (o.into != null) o.into = R(o.into); if (o.depth != null) o.depth = R(o.depth); }
+  if (d.fix) for (const k of Object.keys(d.fix) as FixKey[]) { const f = d.fix[k]; if (f) d.fix[k] = { ...f, c: R(f.c) }; }
+  if (d.islandCfg) { d.islandCfg = { ...d.islandCfg, len: R(d.islandCfg.len), over: R(d.islandCfg.over), ...(d.islandCfg.pos ? { pos: { ...d.islandCfg.pos, x: R(d.islandCfg.pos.x), z: R(d.islandCfg.pos.z) } } : {}) }; }
+  if (d.runLen) for (const k of Object.keys(d.runLen)) { const r = (d.runLen as Record<string, { len: number } | undefined>)[k]; if (r) r.len = R(r.len); }
+  if (d.tallLen != null) d.tallLen = R(d.tallLen);
+  if (d.houseAt) d.houseAt = { x: R(d.houseAt.x), z: R(d.houseAt.z) };
+  return d;
+}
+
 const KEY = 'kitchen-planner.design.v1';
 /** 저장해 둔 설계(브라우저 · 설계 파일)를 지금 형식으로 — 없는 항목은 기본값, 예전 형식(출입문 · 트인 벽 위 개구부)은 고친다 */
+/** 집 모드 기본 마감 — 바닥 마루(HD강-워시오크) · 벽 흰 페인트(벽지 없음) · 욕실 바닥 · 벽과 현관 바닥은 타일(houseScene).
+ *  사용자 2026-11-20 「바닥엔 마루」 → 「나머지 일반 공간의 벽은 하얀색 페인트」. 집을 처음 가져올 때 한 번만(비어 있을 때) 채운다(houseSurf 판).
+ *  판 1 은 벽지(37027-1)를 자동으로 채웠다 — 사용자가 고른 게 아니면(그 벽지 그대로면) 페인트로 되돌린다 */
+export const HOUSE_FLOOR_ID = '91610600', HOUSE_TILE_FLOOR_ID = '434785717', HOUSE_TILE_WALL_ID = '434790225';
+const OLD_AUTO_WALLPAPER = '118138389';
+export function houseSurfDefaults(d: Design) {
+  if (!d.house || d.houseSurf === 2) return;
+  if (d.houseSurf === true && d.wallpaper === OLD_AUTO_WALLPAPER) d.wallpaper = '';
+  if (!d.floor) d.floor = HOUSE_FLOOR_ID;
+  d.houseSurf = 2;
+}
 export function normalizeDesign(raw: object): Design {
   const d = { ...defaultDesign(), ...raw } as Design;
   d.islandCfg ??= { len: 2400, over: 300 };
   if (d.openWall === undefined) d.openWall = 3;
   d.wing ??= { a: 0, b: 0 };
+  houseSurfDefaults(d);
   d.openings = (d.openings ?? []).filter((o) => o.kind !== 'door');
-  for (const o of d.openings) if (o.wall === d.openWall) { o.wall = ((o.wall + 1) % 4) as WallId; clampOpening(o, d); }
-  for (const o of d.openings) if (!wallLine(d, o.wall)) clampOpening(o, d);
-  return d;
+  for (const o of d.openings) if (o.wall === d.openWall && !isHouseBump(o, d)) { o.wall = ((o.wall + 1) % 4) as WallId; clampOpening(o, d); }
+  for (const o of d.openings) if (!wallLine(d, o.wall) && !isHouseBump(o, d)) clampOpening(o, d);
+  return roundDesign(d);
 }
 export function loadDesign(): Design {
   try {

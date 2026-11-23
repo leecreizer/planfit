@@ -8,23 +8,24 @@ import { applianceOf, hoodKindOf } from './catalog';
 import { upperBottomOf, type Candidate, type Item } from './autoplan';
 import {
   CASING, WALL_THICK, viewWalls, nextWall, prevWall, wallFrame, wallLength, wallLine, wallPoint,
-  type AnyWall, type Design, type InletKey, type Opening, type OpeningKind, type Room, type WallId,
+  type AnyWall, type Design, type InletKey, type Opening, type OpeningKind, type Room, type WallId, houseAcAt, houseVentAt, OUTDOOR_UNIT,
 } from './plan';
+import { ventBesideLamp } from './houseLights';
 
-export type Sys = 'water' | 'drain' | 'power' | 'gas' | 'vent' | 'heat';
-export const SYS_LIST: Sys[] = ['water', 'drain', 'power', 'gas', 'vent', 'heat'];
-export const SYS_LABEL: Record<Sys, string> = { water: '급수', drain: '배수', power: '전기', gas: '가스', vent: '배기', heat: '난방' };
+export type Sys = 'water' | 'drain' | 'power' | 'gas' | 'vent' | 'heat' | 'data' | 'air' | 'cool';
+export const SYS_LIST: Sys[] = ['water', 'drain', 'power', 'gas', 'vent', 'heat', 'data', 'air', 'cool'];
+export const SYS_LABEL: Record<Sys, string> = { water: '급수', drain: '배수', power: '전기', gas: '가스', vent: '배기', heat: '난방', data: '통신', air: '환기', cool: '냉방' };
 /** 종류 색 — 냉수 파랑 · 배수 갈색 · 전기 주황 · 가스 노랑(국내 가스관 색) · 배기 회청 · 난방 보라. 온수 · 환수는 따로 */
-export const SYS_COLOR: Record<Sys, string> = { water: '#2f7bf6', drain: '#8b5e3c', power: '#f08c00', gas: '#d4a800', vent: '#64748b', heat: '#9b4dff' };
+export const SYS_COLOR: Record<Sys, string> = { water: '#2f7bf6', drain: '#8b5e3c', power: '#f08c00', gas: '#d4a800', vent: '#64748b', heat: '#9b4dff', data: '#0d9488', air: '#38bdf8', cool: '#6366f1' };
 export const HOT_COLOR = '#ef4444', RETURN_COLOR = '#c99bff';
 export type V3 = [number, number, number];
 export interface Run { sys: Sys; sub?: 'cold' | 'hot' | 'supply' | 'return' | 'dedicated' | 'general'; pts: V3[]; to: string; /** 구간마다 묻혔나(바닥 속 · 천장 위 · 벽 속) — 3D 가 비쳐 보이게 그린다 */ hid: boolean[]; /** 관 바깥지름(mm) — 없으면 종류 기본(MEP_SIZE.pipe) */ od?: number; /** 전기 회로 이름(같은 회로는 분전반 → 박스 → 박스로 이어짐) */ circuit?: string }
 export interface MepNode { sys: Sys; kind: 'faucet' | 'trap' | 'outlet' | 'dedicated' | 'popup' | 'valve' | 'hood' | 'device' | 'junction' | 'light'; p: V3; label: string; /** 붙은 벽 · 장 뒤판 법선(콘센트 판을 그 방향으로) */ n?: [number, number] }
-export interface Inlet { key: InletKey; sys: Sys; label: string; mount: 'wall' | 'floor'; p: V3; pinned: boolean; n?: [number, number] }
+export interface Inlet { key: InletKey; sys: Sys; label: string; mount: 'wall' | 'floor' | 'ceiling'; p: V3; pinned: boolean; n?: [number, number] }
 export interface MepCheck { level: 'warn' | 'info'; sys: Sys; text: string; at?: [number, number] }
 export interface MepInfo { runs: Run[]; nodes: MepNode[]; inlets: Inlet[]; outlets: { id: string; p: V3; n: [number, number] }[]; checks: MepCheck[] }
 
-export const INLET_INFO: Record<InletKey, { label: string; sys: Sys; mount: 'wall' | 'floor' }> = {
+export const INLET_INFO: Record<InletKey, { label: string; sys: Sys; mount: 'wall' | 'floor' | 'ceiling' }> = {
   drain: { label: '배수구', sys: 'drain', mount: 'floor' },
   water: { label: '급수 인입', sys: 'water', mount: 'floor' },
   manifold: { label: '난방 분배기', sys: 'heat', mount: 'floor' },
@@ -32,6 +33,11 @@ export const INLET_INFO: Record<InletKey, { label: string; sys: Sys; mount: 'wal
   gas: { label: '가스 인입', sys: 'gas', mount: 'wall' },
   duct: { label: '공용 배기 덕트', sys: 'vent', mount: 'wall' },
   boiler: { label: '보일러', sys: 'heat', mount: 'wall' },
+  /** 통신 단자함(인터넷 · TV · 전화가 세대로 들어오는 곳) — 사용자 2026-11-19 「전기 및 콘센트 인터넷 등 설비도 추가해」 */
+  comm: { label: '통신 단자함', sys: 'data', mount: 'wall' },
+  /** 환기장치(전열교환기 — 세대 공기 순환) — 사용자 2026-11-19 「공기 순환장치도 추가해」 */
+  // 천장에 단다(벽이 아니다) — 사용자 2026-11-19 「환기장치는 천장에 배치하고 관은 벽 라인을 따라서 그리지마」
+  erv: { label: '환기장치(전열교환기)', sys: 'air', mount: 'ceiling' },
 };
 export const INLET_KEYS = Object.keys(INLET_INFO) as InletKey[];
 
@@ -53,6 +59,14 @@ export const MEP_ASSUME = {
   outletY: 1100,
   /** 인입점 처음 높이(가정) */
   panelY: 1700, boilerY: 1500, gasInY: 1900, manifoldY: 60,
+  /** 통신 단자함 처음 높이 · 분전반에서 옆으로 띄운 거리(가정 — 기준 원문 미확인) */
+  commY: 400, commGap: 600,
+  /** 환기장치 — 보일러에서 옆으로 띄운 거리 · 천장에서 내려온 거리(몸통 가운데). 천장 급기구 · 배기구는 방의 긴 쪽을 삼등분한 두 자리(가정 — 풍량 · 덕트 지름 · 자리 기준 원문 미확인) */
+  ervGap: 900, ervDrop: 250,
+  /** 바닥 난방 코일 — 배관 간격 · 벽(방 테두리)에서 띄운 거리 · 깊이(가정 — 시공 기준 원문 미확인). 도면을 불러온 집에서 방마다 한 줄씩 깐다 */
+  heatPitch: 300, heatInset: 300, heatY: -40,
+  /** 상판 위 일반 콘센트 — 조리 구간(싱크 · 쿡탑 자리 뺀 하부장 줄)마다 하나, 긴 구간은 이 간격으로 더(가정 — 콘센트 높이 · 개수 기준은 원문 미확인). 싱크 · 쿡탑 끝에서 이만큼 띄운다 */
+  counterOutletEvery: 1500, counterOutletMin: 500, counterOutletClear: 150,
   /** 후드 덕트 확인 한도(가정 — 기준 원문 미확인) */
   ductMax: 3000, ductBends: 3,
   /** 수전 ~ 식기세척기(삼성 설치 가이드 — 2.5m 이내 권장) */
@@ -67,10 +81,14 @@ const A = MEP_ASSUME;
  *  w = 벽 따라 가로 · h = 높이 · d = 벽에서 나온 깊이(바닥에 서는 원통은 w = d = 지름). 출처 · 확인 정도는 docs/설비-설치-기준-조사.md 「설비 실물 크기」 */
 export const MEP_SIZE = {
   /** 관 바깥지름 — 급수 · 온수 · 난방 15A XL/PB 20, 배수 PVC 50A 60, 전선관 CD 16 21, 가스 강관 15A 21.7, 배기 덕트 Ø100 */
-  pipe: { water: 20, drain: 60, power: 21, gas: 21.7, vent: 100, heat: 20 } as Record<Sys, number>,
+  pipe: { water: 20, drain: 60, power: 21, gas: 21.7, vent: 100, heat: 20, data: 21, air: 100, cool: 40 } as Record<Sys, number>,
   inlet: {
     /** 벽걸이 콘덴싱 보일러 — 경동나비엔 NCB354 · 귀뚜라미 L20(400×660×240) · 린나이 RC620(400×600×255) */
     boiler: { w: 400, h: 660, d: 250 },
+    /** 세대 통신 단자함 커버 — 크기는 가정(제조사 치수 미확인). 매입이라 커버 두께만 벽 밖 */
+    comm: { w: 300, h: 400, d: 15 },
+    /** 세대 환기장치(전열교환기) 몸통 — 크기는 가정(제조사 치수 미확인) */
+    erv: { w: 600, h: 300, d: 500 },
     /** 세대 분전반 12분기 커버(레그랑 HPB) — 가로 380 · 세로 300.5, 매입 상자 깊이 100(벽 속) · 커버 두께 15 만 벽 밖 */
     panel: { w: 380, h: 300, d: 15 },
     /** 가정용 가스 계량기 G1.6 · G2.5 막식 — 약 208 × 210 × 160(제조사마다 다름) */
@@ -99,7 +117,7 @@ const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const len2 = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 /* ───────── 붙일 벽 · 바닥 ───────── */
-export interface WallSeg { a: P2; b: P2; n: P2; space: 'kitchen' | 'living' | OpeningKind; wall?: AnyWall; op?: string }
+export interface WallSeg { a: P2; b: P2; n: P2; space: 'kitchen' | 'living' | OpeningKind; wall?: AnyWall; op?: string; /** 집의 다른 공간(Design.mepRooms) 안쪽 벽 면 */ house?: boolean }
 function subtract(a: number, b: number, cuts: P2[]): P2[] {
   let out: P2[] = [[a, b]];
   for (const [c0, c1] of cuts) out = out.flatMap(([s0, s1]) => (c1 <= s0 || c0 >= s1 ? [[s0, s1] as P2] : [[s0, c0] as P2, [c1, s1] as P2].filter(([x, y]) => y - x > 1)));
@@ -108,7 +126,12 @@ function subtract(a: number, b: number, cuts: P2[]): P2[] {
 /** 벽 인입점 · 콘센트를 붙일 수 있는 벽 — 부엌 벽(입구 자리 빼고) · 날개벽 · 거실 벽 · 벽 너머 공간 안쪽 세 벽(room3d sideRoom 과 같은 자리) */
 export function mountWalls(d: Design): WallSeg[] {
   const out: WallSeg[] = [];
-  const doors = (w: AnyWall): P2[] => d.openings.filter((o) => o.wall === w && (o.depth || o.kind === 'bump' || o.kind === 'open')).map((o) => [o.t, o.t + o.w]);
+  // 구석을 차지한 옆 벽의 돌출(발코니 칸 등)만큼은 이 벽이 아니다 — 예전엔 벽 조각이 돌출 칸 속까지 이어져 인입점이 발코니 안에 찍혔다(사용자 도면 2026-11-19 분전반)
+  const cornerCut = (w: AnyWall): P2[] => (w > 3 ? [] : d.openings.filter((o) => o.kind === 'bump' && o.wall !== w && o.wall < 4).flatMap((o): P2[] => {
+    const u = o.into ?? 0, Lo = wallLength(d.room, o.wall as WallId), Lw = wallLength(d.room, w as WallId);
+    return [...(nextWall(o.wall as WallId) === w && o.t + o.w >= Lo - 1 ? [[0, u] as P2] : []), ...(prevWall(o.wall as WallId) === w && o.t <= 1 ? [[Lw - u, Lw] as P2] : [])];
+  }));
+  const doors = (w: AnyWall): P2[] => [...d.openings.filter((o) => o.wall === w && (o.depth || o.kind === 'bump' || o.kind === 'open')).map((o): P2 => [o.t, o.t + o.w]), ...cornerCut(w)];
   const line = (w: AnyWall, space: WallSeg['space']) => {
     const ln = wallLine(d, w);
     if (ln) for (const [t0, t1] of subtract(0, ln.L, doors(w))) out.push({ a: P(ln, t0, 0), b: P(ln, t1, 0), n: ln.n, space, wall: w });
@@ -117,13 +140,16 @@ export function mountWalls(d: Design): WallSeg[] {
   if (d.openWall != null) {
     const f = wallFrame(d.room, d.openWall) as unknown as { o: P2; dir: P2; n: P2 }, L = wallLength(d.room, d.openWall);
     const wa = Math.min(d.wing.a, L / 2), wb = Math.min(d.wing.b, L / 2);
-    if (wa > 1) out.push({ a: P(f, 0, 0), b: P(f, wa, 0), n: f.n, space: 'kitchen', wall: d.openWall });
-    if (wb > 1) out.push({ a: P(f, L - wb, 0), b: P(f, L, 0), n: f.n, space: 'kitchen', wall: d.openWall });
+    // 트인 쪽의 돌출(주방 네모 안으로 들어온 발코니 칸 등)이 덮은 구간은 날개벽이 아니다 — 그 자리는 돌출 앞면이 벽이다(아래)
+    const bumps: P2[] = d.openings.filter((o) => o.kind === 'bump' && o.wall === d.openWall).map((o) => [o.t, o.t + o.w]);
+    if (wa > 1) for (const [t0, t1] of subtract(0, wa, bumps)) out.push({ a: P(f, t0, 0), b: P(f, t1, 0), n: f.n, space: 'kitchen', wall: d.openWall });
+    if (wb > 1) for (const [t0, t1] of subtract(L - wb, L, bumps)) out.push({ a: P(f, t0, 0), b: P(f, t1, 0), n: f.n, space: 'kitchen', wall: d.openWall });
     for (const w of [10, 11, 12] as AnyWall[]) line(w, 'living');
   }
   // 돌출 — 앞면 · 양옆면이 벽이다
   for (const o of d.openings) {
-    const ln = o.kind === 'bump' ? wallLine(d, o.wall) : null;
+    // 트인 쪽 벽은 만들지 않아 wallLine 이 없다 — 그 벽의 돌출은 벽 틀(wallFrame)로 잡는다(예전엔 빠져서 발코니와 맞닿은 벽에 아무것도 못 붙였다)
+    const ln = o.kind !== 'bump' ? null : wallLine(d, o.wall) ?? (o.wall === d.openWall && o.wall < 4 ? { ...(wallFrame(d.room, o.wall as WallId) as unknown as { o: P2; dir: P2; n: P2 }), L: wallLength(d.room, o.wall as WallId) } : null);
     if (!ln) continue;
     const u = o.into ?? 0, t0 = o.t, t1 = o.t + o.w;
     out.push({ a: P(ln, t0, u), b: P(ln, t1, u), n: ln.n, space: 'kitchen', op: o.id });
@@ -137,6 +163,17 @@ export function mountWalls(d: Design): WallSeg[] {
     out.push({ a: P(ln, t0, u1), b: P(ln, t1, u1), n: ln.n, space: o.kind, op: o.id });
     out.push({ a: P(ln, t0, u0), b: P(ln, t0, u1), n: ln.dir, space: o.kind, op: o.id });
     out.push({ a: P(ln, t1, u0), b: P(ln, t1, u1), n: [-ln.dir[0], -ln.dir[1]], space: o.kind, op: o.id });
+  }
+  // 주방과 문으로 이어진 집의 다른 공간(도면 불러오기 — houseKitchen structPins) — 그 안쪽 벽 면. 보일러 · 가스 인입을 그 공간 안에 붙인다
+  for (const rm of d.mepRooms ?? []) {
+    const inPoly = (x: number, z: number) => { let c = false; for (let i = 0, j = rm.poly.length - 1; i < rm.poly.length; j = i++) { const [xi, zi] = rm.poly[i], [xj, zj] = rm.poly[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; };
+    rm.poly.forEach((a, i) => {
+      const b = rm.poly[(i + 1) % rm.poly.length], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz);
+      if (L < 300) return;
+      let n: P2 = [-dz / L, dx / L];
+      if (!inPoly((a[0] + b[0]) / 2 + n[0] * 100, (a[1] + b[1]) / 2 + n[1] * 100)) n = [-n[0], -n[1]];
+      out.push({ a: [a[0] + n[0] * rm.inset, a[1] + n[1] * rm.inset], b: [b[0] + n[0] * rm.inset, b[1] + n[1] * rm.inset], n, space: 'utility', house: true });
+    });
   }
   return out;
 }
@@ -429,6 +466,19 @@ function placeInlets(d: Design, c: Candidate): { inlets: Inlet[]; ports: Record<
     auto.boiler = { p: [g.seg.a[0] + dir[0] / L * k2, g.seg.a[1] + dir[1] / L * k2], y: A.boilerY };
   }
   const pins = d.mep?.inlets ?? {};
+  // 통신 단자함 — 분전반(옮겼으면 옮긴 자리) 옆 commGap, 그 벽 조각 안에서(가정 — 세대 단자함은 대개 분전반 가까이 둔다)
+  {
+    const pp: P2 = pins.panel ? [pins.panel.x, pins.panel.z] : auto.panel!.p, g = snapWall(d, pp[0], pp[1]);
+    const dir: P2 = [g.seg.b[0] - g.seg.a[0], g.seg.b[1] - g.seg.a[1]], L = Math.hypot(dir[0], dir[1]) || 1;
+    const k = ((g.p[0] - g.seg.a[0]) * dir[0] + (g.p[1] - g.seg.a[1]) * dir[1]) / L, k2 = k + A.commGap <= L - 50 ? k + A.commGap : Math.max(50, k - A.commGap);
+    auto.comm = { p: [g.seg.a[0] + dir[0] / L * k2, g.seg.a[1] + dir[1] / L * k2], y: A.commY };
+  }
+  // 환기장치 — 천장에. 기본 자리는 보일러(옮겼으면 옮긴 자리)가 붙은 벽에서 그 공간 안쪽으로 500 들어온 천장(대개 다용도실 · 발코니 천장에 단다 — 가정).
+  //   높이 = 몸통 가운데(천장 − 몸통 높이의 절반)
+  {
+    const bp: P2 = pins.boiler ? [pins.boiler.x, pins.boiler.z] : auto.boiler!.p, g = snapWall(d, bp[0], bp[1]);
+    auto.erv = { p: [g.p[0] + g.seg.n[0] * 500, g.p[1] + g.seg.n[1] * 500], y: H - MEP_SIZE.inlet.erv.h / 2 };
+  }
   const inlets: Inlet[] = [], ports = {} as Record<InletKey, Port>;
   const fl = floors(d);
   for (const key of Object.keys(INLET_INFO) as InletKey[]) {
@@ -438,9 +488,18 @@ function placeInlets(d: Design, c: Candidate): { inlets: Inlet[]; ports: Record<
       const sw = snapWall(d, pin ? pin.x : a.p[0], pin ? pin.z : a.p[1]);
       p = sw.p; n = sw.seg.n;
       y = clamp(pin?.y ?? a.y, 100, H - 100);
-      const room = sw.seg.op ? d.openings.find((o) => o.id === sw.seg.op) : undefined;
+      const room = sw.seg.op ? d.openings.find((o) => o.id === sw.seg.op && !!o.depth) : undefined;   // 돌출 면(depth 없음)은 부엌 벽으로
       if (room) { const ln = wallLine(d, room.wall)!; const t = (p[0] - ln.o[0]) * ln.dir[0] + (p[1] - ln.o[1]) * ln.dir[1], u = (p[0] - ln.o[0]) * ln.n[0] + (p[1] - ln.o[1]) * ln.n[1]; port = roomPort(d, room, t, u, y)!; }
+      else if (sw.seg.house) {
+        // 집의 다른 공간(현관 · 다용도실 · 발코니 등) 벽 — 가장 가까운 부엌 벽까지 꺾은 길로 나와 부엌 둘레에서 만난다. 사이 벽 · 방을 지나는 구간은 대략의 길(실제 경로는 확인 필요)
+        const kp = kitchenSnap(p[0], p[1]), ks = sOf(d, kp.p[0], kp.p[1], 5);
+        port = { p: [p[0], y, p[1]], s: ks, pre: ks != null ? elbow(p, kp.p) : [] };
+      }
       else port = { p: [p[0], y, p[1]], s: sw.seg.space === 'kitchen' ? sOf(d, p[0], p[1], 5) : null, pre: [] };
+    } else if (info.mount === 'ceiling') {
+      // 천장에 다는 것 — 벽 · 바닥에 붙이지 않는다. 옮긴 자리 그대로(집의 다른 공간 천장일 수 있다)
+      p = pin ? [pin.x, pin.z] : a.p; y = a.y; n = undefined;
+      port = { p: [p[0], y, p[1]], s: null, pre: [] };
     } else {
       p = pin ? snapFloor(d, pin.x, pin.z) : a.p;
       y = a.y;
@@ -629,13 +688,152 @@ export function mepOf(d: Design, c: Candidate): MepInfo {
     if (room) { const ln = wallLine(d, room.wall)!; to = roomPort(d, room, (p[0] - ln.o[0]) * ln.dir[0] + (p[2] - ln.o[1]) * ln.dir[1], (p[0] - ln.o[0]) * ln.n[0] + (p[2] - ln.o[1]) * ln.n[1], y) ?? to; }
     power(to, '콘센트', 'general');
   }
+  /* 상판 위 일반 콘센트(자동) — 조리 구간마다. 하부장 줄에서 싱크 · 쿡탑 자리(양옆 counterOutletClear)와 창 · 문 자리를 뺀 구간이 counterOutletMin 이상이면
+   *  가운데에 하나, 길면 counterOutletEvery 간격으로 더. 높이 outletY. 사용자가 놓은 콘센트가 600 안에 있으면 건너뛴다.
+   *  사용자 2026-11-19 「전기 및 콘센트 인터넷 등 설비도 추가해」 — 높이 · 개수는 가정(기준 원문 미확인)이라 확인 알림을 붙인다 */
+  const counterOuts: Port[] = [];
+  for (const w of c.walls ?? []) {
+    const bases = c.items.filter((x) => x.wall === w && x.level === 'base' && !/^ep|fill/.test(x.key)).sort((a, b) => a.t - b.t);
+    if (!bases.length) continue;
+    const fr = bases[0].frame;
+    let ivs: P2[] = [];
+    for (const x of bases) { const last = ivs[ivs.length - 1]; if (last && x.t <= last[1] + 60) last[1] = Math.max(last[1], x.t + x.w); else ivs.push([x.t, x.t + x.w]); }
+    const cuts: P2[] = [
+      ...bases.filter((x) => x.tag === 'sink' || x.tag === 'hob').map((x): P2 => [x.t - A.counterOutletClear, x.t + x.w + A.counterOutletClear]),
+      ...d.openings.filter((o) => o.wall === w && (o.kind !== 'window' || o.sill < A.outletY + 150)).map((o): P2 => [o.t - 50, o.t + o.w + 50]),
+    ];
+    ivs = ivs.flatMap(([a, b]) => subtract(a, b, cuts));
+    for (const [a, b] of ivs) {
+      if (b - a < A.counterOutletMin) continue;
+      const n = Math.max(1, Math.round((b - a) / A.counterOutletEvery));
+      for (let i = 0; i < n; i++) {
+        const t = a + (b - a) * (i + 0.5) / n, q = P(fr, t, 0), pp: V3 = [q[0], A.outletY, q[1]];
+        if (outlets.some((o) => Math.hypot(o.p[0] - pp[0], o.p[2] - pp[2]) < 600)) continue;
+        node('power', 'outlet', pp, '상판 콘센트', fr.n);
+        // 배선은 벽 속 매입 상자(벽 면 뒤 wallIn)까지 — 회로 가운데 낀 콘센트에서 다음 콘센트로 가는 관이 벽 면을 따라 드러나지 않게. 판(벽 면)은 상자 바로 앞이다
+        const qb = P(fr, t, -A.wallIn), bp: V3 = [qb[0], A.outletY, qb[1]];
+        node('power', 'device', bp, '상판 콘센트 매입 상자');
+        const to: Port = { p: bp, s: offs(r)[w] + t, pre: [] };
+        power(to, '상판 콘센트', 'general');
+        counterOuts.push(to);
+      }
+    }
+  }
+  if (counterOuts.length) checks.push({ level: 'info', sys: 'power', text: `상판 위 콘센트 ${counterOuts.length}곳 — 높이 ${A.outletY} · 조리 구간마다(간격 ${A.counterOutletEvery})는 가정입니다(기준 원문 미확인) · 확인 필요` });
+  /* 통신 — 통신 단자함 → 인터넷 단자(주방 TV · 스피커 · 연결 가전용). 단자는 싱크 · 쿡탑에서 가장 먼 상판 콘센트 옆 150(없으면 냉장고 콘센트 옆), 관은 바닥 속으로 벽을 따라.
+   *  자리 · 개수는 가정(기준 원문 미확인) */
+  {
+    const wet = [sink, hob].filter((x): x is Item => !!x && x.wall != null).map((x) => at(x, x.w / 2, 300));
+    const far = (q: V3) => (wet.length ? Math.min(...wet.map((m) => Math.hypot(m[0] - q[0], m[1] - q[2]))) : 0);
+    const host = counterOuts.slice().sort((a, b) => far(b.p) - far(a.p))[0] ?? (fridge ? port(fridge, fridge.w / 2, 40, 300) : null);
+    if (host && host.s != null) {
+      const fr2 = c.items.find((x) => x.wall != null && Math.abs(offs(r)[x.wall] + x.t - host.s!) < 4000 && Math.abs((host.p[0] - x.frame.o[0]) * x.frame.n[0] + (host.p[2] - x.frame.o[1]) * x.frame.n[1]) < 60)?.frame;
+      const dirv: P2 = fr2 ? fr2.dir : [1, 0], lp: V3 = [host.p[0] + dirv[0] * 150, host.p[1], host.p[2] + dirv[1] * 150];
+      node('data', 'outlet', lp, '인터넷 단자', fr2?.n);
+      // 단자함 쪽은 벽 속(벽 면 뒤 wallIn)으로 바닥까지 내려가 바닥 속 길을 탄다 — 단자함이 날개벽 · 거실 벽에 있으면 길 잡기가 벽을 못 찾아 관이 벽 밖에 섰다
+      const ci = IN.comm, cn: P2 = ci.n ?? [0, 1], bx = ci.p[0] - cn[0] * A.wallIn, bz = ci.p[2] - cn[1] * A.wallIn;
+      run('data', undefined, [ci.p, [bx, ci.p[1], bz], ...pipe({ ...ports.comm, p: [bx, A.floorY, bz] }, { p: lp, s: host.s + 150, pre: [] }, 70, '인터넷 단자')], '인터넷 단자');
+      checks.push({ level: 'info', sys: 'data', text: '인터넷 단자 1곳(싱크 · 쿡탑에서 먼 상판 콘센트 옆) · 통신 단자함은 분전반 옆 — 자리 · 개수는 가정입니다(기준 원문 미확인) · 확인 필요' });
+    }
+  }
+  /** 천장 위(또는 바닥 속)로 곧게 — a 에서 높이 y 로 가서 평면에서 한 번만 꺾어 b 위로 간 뒤 b 로. 벽을 따라가지 않는다.
+   *  꺾이는 모서리가 집 밖(어느 방에도 안 듦)이면 반대 방향으로 꺾는다 — 집이 네모가 아니면 한쪽 모서리는 건물 밖에 떨어진다.
+   *  사용자 2026-11-19 「환기시스템의 관이 벽을 타지말고 천장위로 연결되어야해 지금은 벽타거나 벽 밖에서 배치되고있어」 */
+  const hsAll = d as { house?: { rooms: { poly: [number, number][] }[] }; houseAt?: { x: number; z: number } };
+  const hsPolys = hsAll.house && hsAll.houseAt ? hsAll.house.rooms.map((q) => q.poly.map((v): P2 => [v[0] - hsAll.houseAt!.x, v[1] - hsAll.houseAt!.z])) : [];
+  const inHouse = (x: number, z: number) => !hsPolys.length || hsPolys.some((poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, zi] = poly[i], [xj, zj] = poly[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; });
+  const overCeil = (a: V3, b: V3, y: number): V3[] => {
+    const ex = elbow(xz(a), xz(b), 'x'), ez = elbow(xz(a), xz(b), 'z');
+    const use = ex.length < 3 || inHouse(ex[1][0], ex[1][1]) ? ex : inHouse(ez[1][0], ez[1][1]) ? ez : ex;
+    return [a, [a[0], y, a[2]], ...use.slice(1).map((q): V3 => [q[0], y, q[1]]), b];
+  };
+  /** 덕트 — 천장 속에서 직각으로 꺾어 가되 벽 선을 타지 않는다. 꺾는 길 후보(ㄱ자 두 가지 · 가운데서 한 번 더 꺾는 ㄹ자 여럿) 가운데
+   *  「벽과 나란히 200 안에 붙어 가는 길이」가 가장 짧은 것을 고른다(집 밖을 지나는 길은 크게 감점, 같으면 짧고 덜 꺾인 길).
+   *  사용자 2026-11-19 「환기시스템의 관이 벽을 타지말고」 → 「이렇게 직진하는게 아니라 벽만 타고 가지말라는거야」(비스듬한 직선으로 바꿨다가 되돌림) */
+  const hsWalls: { vert: boolean; c: number; lo: number; hi: number }[] = (() => {
+    const hw = (d as { house?: { walls: { a: [number, number]; b: [number, number] }[] }; houseAt?: { x: number; z: number } });
+    if (hw.house && hw.houseAt) return hw.house.walls.map((w) => { const ax = w.a[0] - hw.houseAt!.x, az = w.a[1] - hw.houseAt!.z, bx = w.b[0] - hw.houseAt!.x, bz = w.b[1] - hw.houseAt!.z, vert = Math.abs(ax - bx) < 1; return vert ? { vert, c: ax, lo: Math.min(az, bz), hi: Math.max(az, bz) } : { vert, c: az, lo: Math.min(ax, bx), hi: Math.max(ax, bx) }; });
+    return [{ vert: false, c: 0, lo: 0, hi: r.w }, { vert: false, c: r.d, lo: 0, hi: r.w }, { vert: true, c: 0, lo: 0, hi: r.d }, { vert: true, c: r.w, lo: 0, hi: r.d }];
+  })();
+  const ductLine = (a: V3, b: V3, y: number): V3[] => {
+    const pa = xz(a), pb = xz(b), xm = (pa[0] + pb[0]) / 2, zm = (pa[1] + pb[1]) / 2;
+    const cands: P2[][] = [[pa, [pb[0], pa[1]], pb], [pa, [pa[0], pb[1]], pb]];
+    for (const off of [0, 600, -600, 1200, -1200]) { cands.push([pa, [xm + off, pa[1]], [xm + off, pb[1]], pb], [pa, [pa[0], zm + off], [pb[0], zm + off], pb]); }
+    const score = (path: P2[]) => {
+      let ride = 0, out = 0, len = 0;
+      for (let k = 1; k < path.length; k++) {
+        const p0 = path[k - 1], p1 = path[k], L = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        if (L < 1) continue;
+        len += L;
+        const vert = Math.abs(p0[0] - p1[0]) < 1, c = vert ? p0[0] : p0[1], lo = Math.min(vert ? p0[1] : p0[0], vert ? p1[1] : p1[0]), hi = Math.max(vert ? p0[1] : p0[0], vert ? p1[1] : p1[0]);
+        for (const w of hsWalls) if (w.vert === vert && Math.abs(w.c - c) < 200) ride += Math.max(0, Math.min(hi, w.hi) - Math.max(lo, w.lo));
+        const n = Math.max(1, Math.ceil(L / 300));
+        for (let t = 1; t < n; t++) if (!inHouse(p0[0] + (p1[0] - p0[0]) * t / n, p0[1] + (p1[1] - p0[1]) * t / n)) out++;
+      }
+      return ride * 10 + out * 3000 + len + path.length * 150;
+    };
+    const best = cands.sort((p, q) => score(p) - score(q))[0];
+    return [a, [a[0], y, a[2]], ...best.slice(1).map((q): V3 => [q[0], y, q[1]]), b];
+  };
+  /* 환기(공기 순환) — 환기장치(전열교환기) → 천장 급기구 · 배기구. 덕트는 천장 속(천장 + ductUp)으로 간다.
+   *  급기구 · 배기구는 방의 긴 쪽을 삼등분한 두 자리 — 후드에서 먼 쪽이 급기, 가까운 쪽이 배기. 자리 · 개수 · 덕트 지름 · 풍량은 가정(기준 원문 미확인).
+   *  바깥 공기를 들이고 내보내는 외벽 쪽 덕트는 그리지 않는다. 사용자 2026-11-19 「공기 순환장치도 추가해」 */
+  {
+    const longX = r.w >= r.d, top = H + A.ductUp;
+    const spots: P2[] = longX ? [[r.w / 3, r.d * 0.6], [r.w * 2 / 3, r.d * 0.6]] : [[r.w * 0.6, r.d / 3], [r.w * 0.6, r.d * 2 / 3]];
+    const hp: P2 | null = hood ? at(hood, hood.w / 2, 300) : hob ? at(hob, hob.w / 2, 300) : null;
+    if (hp) spots.sort((a, b) => Math.hypot(b[0] - hp[0], b[1] - hp[1]) - Math.hypot(a[0] - hp[0], a[1] - hp[1]));   // 먼 쪽 먼저 = 급기
+    spots.forEach((q, i) => {
+      const label = i === 0 ? '환기 급기구(천장)' : '환기 배기구(천장)', dp: V3 = [q[0], H, q[1]];
+      node('air', 'device', dp, label);
+      run('air', undefined, ductLine(dp, IN.erv.p, top), label);
+    });
+    checks.push({ level: 'info', sys: 'air', text: '환기장치(전열교환기) · 천장 급기구 · 배기구 — 자리 · 개수 · 덕트 지름은 가정입니다(기준 원문 미확인). 바깥 공기 쪽 덕트(외벽)는 따로 확인 · 확인 필요' });
+  }
   /* 난방 — 보일러 → 분배기(공급 · 환수), 분배기에서 방 쪽 바닥 난방관(방향만 짧게), 구동기 전원 */
   {
     const mp = ports.manifold;
     run('heat', 'supply', pipe(ports.boiler, mp, 85, '난방 공급'), '난방 분배기');
     run('heat', 'return', pipe(ports.boiler, mp, 110, '난방 환수'), '난방 분배기');
     const m = IN.manifold.p, cx = r.w / 2, cz = r.d / 2, a0 = Math.atan2(cz - m[2], cx - m[0]);
-    for (const da of [-0.5, 0, 0.5]) {
+    // 도면을 불러온 집이면 분배기에서 각 공간으로 — 거실 · 침실 · 주방 · 드레스룸마다 바닥 코일 한 줄(공급으로 들어가 지그재그로 깔고 환수로 돌아온다).
+    //   발코니 · 현관 · 욕실 · 이름 없는 칸 · 설비 공간은 깔지 않는다. 방 사이(벽 밑 · 문턱)를 지나는 길은 분배기에서 꺾은 선으로만 잇는 대략의 길이고,
+    //   간격 · 테두리 거리는 가정이다. 사용자 2026-11-19 「난방이 각 공간에 연결되는거 시공해줘」
+    const hs = (d as { house?: { rooms: { name: string; kind: string; poly: [number, number][]; blocked?: boolean }[] }; houseAt?: { x: number; z: number } });
+    const heated = hs.house && hs.houseAt ? hs.house.rooms.filter((q) => !q.blocked && ['living', 'bed', 'kitchen', 'dress'].includes(q.kind)) : [];
+    {
+      const ox = hs.houseAt?.x ?? 0, oz = hs.houseAt?.z ?? 0, hy = A.heatY;
+      heated.forEach((rm, ri) => {
+        const poly = rm.poly.map((q): P2 => [q[0] - ox, q[1] - oz]);
+        const xs = poly.map((q) => q[0]), zs = poly.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+        const rowsAlongX = x1 - x0 >= z1 - z0;                        // 줄은 방의 긴 쪽으로
+        const v0 = (rowsAlongX ? z0 : x0) + A.heatInset, v1 = (rowsAlongX ? z1 : x1) - A.heatInset;
+        const path: P2[] = [];
+        for (let v = v0, k = 0; v <= v1 + 1; v += A.heatPitch, k++) {
+          // 이 줄이 방 다각형 안을 지나는 구간 — 줄과 엇갈리는 변의 교차점을 짝지어 가장 긴 것
+          const cuts: number[] = [];
+          poly.forEach((a, i) => { const b = poly[(i + 1) % poly.length], av = rowsAlongX ? a[1] : a[0], bv = rowsAlongX ? b[1] : b[0]; if ((av > v) !== (bv > v)) { const au = rowsAlongX ? a[0] : a[1], bu = rowsAlongX ? b[0] : b[1]; cuts.push(au + (bu - au) * (v - av) / (bv - av)); } });
+          cuts.sort((a, b) => a - b);
+          let best: P2 | null = null;
+          for (let i = 0; i + 1 < cuts.length; i += 2) if (!best || cuts[i + 1] - cuts[i] > best[1] - best[0]) best = [cuts[i], cuts[i + 1]];
+          if (!best || best[1] - best[0] < 2 * A.heatInset + 300) continue;
+          const ua = best[0] + A.heatInset, ub = best[1] - A.heatInset, row: P2[] = rowsAlongX ? [[ua, v], [ub, v]] : [[v, ua], [v, ub]];
+          if (path.length) { const last = path[path.length - 1]; if (Math.hypot(row[0][0] - last[0], row[0][1] - last[1]) > Math.hypot(row[1][0] - last[0], row[1][1] - last[1])) row.reverse(); }
+          path.push(...row);
+        }
+        if (path.length < 2) return;
+        // 분배기에 가까운 끝에서 들어간다
+        if (Math.hypot(path[path.length - 1][0] - m[0], path[path.length - 1][1] - m[2]) < Math.hypot(path[0][0] - m[0], path[0][1] - m[2])) path.reverse();
+        const off = (ri - (heated.length - 1) / 2) * 40;               // 분배기 꼭지를 방마다 조금씩 띄운다
+        const s0: P2 = [m[0] + off, m[2]], e0: P2 = [m[0] + off, m[2] + 30];
+        const name = rm.name || '방';
+        run('heat', 'supply', [m, [s0[0], hy, s0[1]], ...elbow(s0, path[0]).slice(1).map((q): V3 => [q[0], hy, q[1]]), ...path.slice(1).map((q): V3 => [q[0], hy, q[1]])], `${name} 바닥 난방`);
+        run('heat', 'return', [...elbow(path[path.length - 1], e0, 'z').map((q): V3 => [q[0], hy - 20, q[1]]), m], `${name} 바닥 난방 환수`);
+        { const mq = path[path.length >> 1]; node('heat', 'device', [mq[0], hy, mq[1]], `${name} 바닥 난방`); }   // 이름표는 코일 위 한 점(테두리 네모 가운데는 ㄱ자 방에서 방 밖일 수 있다)
+      });
+      if (heated.length) checks.push({ level: 'info', sys: 'heat', text: `바닥 난방 — 분배기에서 ${heated.length}개 공간(${[...new Set(heated.map((q) => q.name || '방'))].join(' · ')})으로. 배관 간격 ${A.heatPitch} · 테두리에서 ${A.heatInset} 은 가정이고 방 사이를 지나는 길은 대략입니다(분배기 구수 · 회로 길이 미확인) · 확인 필요` });
+    }
+    for (const da of heated.length ? [] : [-0.5, 0, 0.5]) {
       const e: V3 = [m[0] + Math.cos(a0 + da) * 700, -40, m[2] + Math.sin(a0 + da) * 700];
       run('heat', 'supply', [m, [m[0], -40, m[2]], e], '방 바닥 난방');
       node('heat', 'device', e, '바닥 난방관(방 쪽)');
@@ -647,6 +845,66 @@ export function mepOf(d: Design, c: Candidate): MepInfo {
     const cab = c.items.find((x) => x.level === 'base' && x.wall != null && (() => { const t = (m[0] - x.frame.o[0]) * x.frame.dir[0] + (m[2] - x.frame.o[1]) * x.frame.dir[1], u = (m[0] - x.frame.o[0]) * x.frame.n[0] + (m[2] - x.frame.o[1]) * x.frame.n[1]; return t >= x.t && t <= x.t + x.w && u >= 0 && u <= 620; })());
     const kn = cab && (KIND_NAME[cab.key] ?? (/^drawer/.test(cab.key) ? '서랍장' : null));
     if (kn) checks.push({ level: 'warn', sys: 'heat', text: `난방 분배기가 ${kn} 밑에 있습니다 — 점검하려면 바닥판을 열 수 있는 여닫이장이 좋습니다 · 확인 필요`, at: xz(m) });
+  }
+  /* 집 전체 설비(도면을 불러온 집 — Design.houseMep) — 방마다 에어컨 · 랜/TV 단자 · 온도조절기, 욕실 환기구.
+   *  전기 · 제어선은 천장 위 슬래브로, 통신은 바닥 속으로, 욕실 배기는 천장 속으로 꺾은 선 하나로만 잇는다 — 벽 · 방을 피해 가지 않는 대략의 길이다.
+   *  자리 · 개수 · 회로는 가정(기준 원문 미확인). 사용자 2026-11-19 「욕실 환기구 방별 에어컨 전기 및 설비도 추가해」 · 「통신 단자는 TV 놓는곳과 각 방 랜선」 · 「보일러 제어 패널도 추가해」 */
+  // 저장된 설계의 값으로 그리는 부분이라, 형식이 다른 예전 저장본을 만나도 설비 계산 전체가 멈추지 않게 한다 — 이 묶음만 건너뛰고 콘솔과 확인 알림에 남긴다
+  if (d.houseMep) try {
+    const hm = d.houseMep, slab = H + A.slabUp, ductTop = H + A.ductUp;
+    const via = overCeil;
+    // 환기장치 전원 — 분전반에서 슬래브로 따로(부엌 회로와 섞지 않는다)
+    { const ev = IN.erv.p, eo: V3 = [ev[0] + MEP_SIZE.inlet.erv.w / 2 + 100, H, ev[2]]; node('power', 'outlet', eo, '환기장치 전원'); run('power', 'general', via(IN.panel.p, eo, slab), '환기장치', MEP_SIZE.conduit.general, '환기장치'); }
+    // 실외기(멀티형 한 대) — 실외기실 · 발코니 · 바깥벽에 닿은 이름 없는 공간(houseKitchen). 방마다 에어컨 냉매 · 배수관이 여기로 모인다. 전원은 분전반에서 전용 회로
+    const od = hm.outdoor, odTop: V3 | null = od ? [od.p[0], OUTDOOR_UNIT.h, od.p[1]] : null;
+    if (od) {
+      node('cool', 'device', odTop!, `에어컨 실외기(${od.where})`, od.n);   // 꼭지 = 몸통 윗면 가운데(배관이 닿는 자리) — 냉매 · 배수관 끝과 같은 점이라 끊겨 보이지 않는다
+      const op: V3 = [od.p[0] + od.n[1] * (OUTDOOR_UNIT.w / 2 + 150), 300, od.p[1] + od.n[0] * (OUTDOOR_UNIT.w / 2 + 150)];
+      node('power', 'outlet', op, '실외기 전원');
+      run('power', 'dedicated', via(IN.panel.p, op, slab), '실외기 전원', MEP_SIZE.conduit.general, '실외기');
+    }
+    for (const rm of hm.rooms) {
+      // 방 천장 환기구 → 환기장치(사용자 2026-11-19 「환기관도 환기 시스템에 다 연결해」). 덕트는 천장 속
+      // 방 가운데 — 예전 저장본(2026-11-19 오전)에는 없다. 없으면 에어컨 벽 자리로 대신한다(값이 없다고 설비 계산 전체가 멈추면 페이지도 · 도면 불러오기도 죽는다)
+      const rc: [number, number] = rm.c ?? rm.ac.p;
+      // 에어컨이 창문 앞으로 갔으면 환기구는 방 가운데(에어컨 가운데에서 방 안쪽으로 900 이상 떨어지게 민다). 예전 저장본(에어컨이 방 가운데)은 옆으로 900
+      // 조명과 겹치면 조명 옆(houseDevices 와 같은 자리 — ventBesideLamp)
+      { const vq = ventBesideLamp(d, houseVentAt(rm), houseAcAt(rm).p), vp: V3 = [vq[0], H, vq[1]]; node('air', 'device', vp, `${rm.name} 환기 급기구(천장)`); run('air', undefined, ductLine(vp, IN.erv.p, ductTop), `${rm.name} 환기 급기`); }
+      // 천장형 시스템 에어컨 — 창문 앞 천장(houseMep.rooms[].acC, 붙박이장 플래너 룰). 예전 저장본은 방 가운데. 전원은 분전반에서 슬래브로 직접, 냉매 · 배수관은 천장 속으로 바깥벽(가장 긴 빈 바깥벽 구간)까지.
+      //   사용자 2026-11-19 「에어컨은 천장에어컨 …」. 실외기 자리는 모른다
+      // 배관 끝 = 바깥벽 관통 자리(천장 바로 아래, 눈에 보이게) — 끝에 아무것도 없으면 환기 관이 끊긴 것처럼 보였다(사용자 2026-11-19 「환기시스템 연결이 끊어진것도 있어」)
+      const acq = houseAcAt(rm).p, acP: V3 = [acq[0], H, acq[1]], ex: V3 = [rm.ac.p[0], H - 100, rm.ac.p[1]];
+      if (!odTop) node('cool', 'device', ex, `${rm.name} 에어컨 배관 벽 관통(실외기 쪽)`, rm.ac.n);
+      node('cool', 'device', acP, `${rm.name} 천장형 에어컨`);
+      run('power', 'dedicated', via(IN.panel.p, acP, slab), `${rm.name} 에어컨 전원`, MEP_SIZE.conduit.general, `${rm.name} 에어컨`);
+      // 실외기 자리가 있으면 거기까지(천장 속 → 실외기 위에서 내려온다), 없으면 예전처럼 바깥벽 관통 자리까지
+      if (odTop) run('cool', undefined, ductLine(acP, odTop, ductTop), `${rm.name} 에어컨 냉매 · 배수관(천장 속 → 실외기)`);
+      else run('cool', undefined, ductLine(acP, ex, ductTop), `${rm.name} 에어컨 냉매 · 배수관(천장 속 → 바깥벽)`);
+      const lanP: V3 = [rm.lan.p[0], 300, rm.lan.p[1]], lanName = rm.kind === 'living' ? `${rm.name} TV · 인터넷 단자` : `${rm.name} 랜 단자`;
+      node('data', 'outlet', lanP, lanName, rm.lan.n);
+      run('data', undefined, via(IN.comm.p, lanP, A.floorY), lanName);
+      if (rm.kind === 'living') { const to: V3 = [lanP[0] + (-rm.lan.n[1]) * 200, 300, lanP[2] + rm.lan.n[0] * 200]; node('power', 'outlet', to, `${rm.name} TV 콘센트`, rm.lan.n); run('power', 'general', via(IN.panel.p, to, slab), `${rm.name} TV 콘센트`, MEP_SIZE.conduit.general, `${rm.name} 콘센트`); }
+      if (rm.thermo) {
+        const tp: V3 = [rm.thermo.p[0], 1200, rm.thermo.p[1]];
+        // 방마다 온도조절기 + 조명 컨트롤러를 한 판에(사용자 2026-11-19 「방별 온도조절기 + 조명컨트롤러 합쳐진 패널도 괜찮음」). 거실 것이 집 전체 제어 패널
+        node('heat', 'device', tp, rm.kind === 'living' ? `${rm.name} 제어 패널(난방 · 조명 통합)` : `${rm.name} 통합 패널(온도조절기 + 조명)`, rm.thermo.n);
+        run('power', 'general', via(IN.panel.p, tp, slab), `${rm.name} 조명 · 패널 전원`, MEP_SIZE.conduit.general, `${rm.name} 조명`);
+        run('heat', undefined, via(IN.boiler.p, tp, slab), `${rm.name} 온도조절기 제어선`, 16);
+      }
+    }
+    for (const b of hm.baths) {
+      const bv = ventBesideLamp(d, b.c), fp: V3 = [bv[0], H, bv[1]];   // 욕실 조명과 겹치면 옆(houseDevices 와 같은 자리)
+      node('air', 'device', fp, `${b.name} 환기구(천장)`);
+      // 욕실 환기구도 환기장치에 잇는다(같은 지시). 처음엔 가장 가까운 설비 공간(X 상자)으로 뺐다 — 그 자리는 houseMep.baths[].shaft 에 남아 있다
+      run('air', undefined, ductLine(fp, IN.erv.p, ductTop), `${b.name} 배기(환기장치로)`);
+      const fo: V3 = [bv[0] + 200, H, bv[1]];
+      node('power', 'outlet', fo, `${b.name} 환풍기 전원`);
+      run('power', 'general', via(IN.panel.p, fo, slab), `${b.name} 환풍기`, MEP_SIZE.conduit.general, `${b.name} 환풍기`);
+    }
+    checks.push({ level: 'info', sys: 'air', text: `집 전체 설비 — 방 ${hm.rooms.length}곳(천장형 에어컨 · 랜/TV 단자 · 통합 패널 · 환기구) · 욕실 ${hm.baths.length}곳(환기구) · 방과 욕실 환기구는 모두 환기장치로. ${hm.outdoor ? ` · 실외기 ${hm.outdoor.where}` : ' · 실외기 놓을 곳 없음(배관은 바깥벽까지)'}. 자리 · 개수 · 회로는 가정이고 부엌 밖 길은 대략입니다(기준 원문 미확인) · 확인 필요` });
+  } catch (e) {
+    console.error('[설비] 집 전체 설비를 그리지 못했습니다', e);
+    checks.push({ level: 'warn', sys: 'air', text: '집 전체 설비(방별 에어컨 · 단자 · 패널 · 환기구)를 그리지 못했습니다 — 저장된 설계가 예전 형식일 수 있습니다. 도면을 다시 불러오면 새로 잡습니다' });
   }
   /* 보일러 — 가스 */
   run('gas', undefined, routeWall(d, ports.gas, ports.boiler, gasY, A.gasInset), '보일러');
