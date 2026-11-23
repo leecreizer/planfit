@@ -39,6 +39,11 @@ if (ON) {
     };
   }
   addEventListener('visibilitychange', () => devlog('visibility', document.visibilityState));
+  // three 로더가 실패한 주소 — 「Failed to fetch」 만으로는 어느 파일인지 안 보였다(2026-11-24 사용자 화면에서만 도면 불러오기 실패)
+  const fl = THREE.FileLoader.prototype.load;
+  THREE.FileLoader.prototype.load = function (this: THREE.FileLoader, url, onLoad, onProgress, onError) {
+    return fl.call(this, url, onLoad, onProgress, (e: unknown) => { devlog('load-fail', { url: String(url).slice(0, 300), err: str(e).slice(0, 300) }); onError?.(e); });
+  } as typeof fl;
   // 호출 경로를 길게 — 기본 10단계로는 three 안쪽에서 잘려 누가 불렀는지 안 보였다
   (Error as unknown as { stackTraceLimit: number }).stackTraceLimit = 40;
   devlog('load', { url: location.href, ua: navigator.userAgent, dpr: devicePixelRatio, w: innerWidth, h: innerHeight });

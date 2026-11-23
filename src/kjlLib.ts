@@ -87,14 +87,26 @@ function subIdsOf(m: PmModel): string[] {
   return out;
 }
 
-/** 모델과 그 하위 모델 전부를 받아 둔다 (없는 것 — 3D 메시 하위 모델 — 은 건너뜀) */
+/** 모델 원본 읽기 — 연결 실패(fetch 의 TypeError 「Failed to fetch」)는 잠깐일 수 있어 두 번 더 읽는다 */
+async function readModel(obs: string): Promise<RawModel> {
+  for (let i = 0; ; i++) {
+    try { return await (readJson(`m/${obs}.json`) as Promise<RawModel>); } catch (e) {
+      if (!(e instanceof TypeError) || i >= 2) throw e;
+      await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+    }
+  }
+}
+
+/** 모델과 그 하위 모델 전부를 받아 둔다 (없는 것 — 3D 메시 하위 모델 — 은 건너뜀).
+ *  「없음」으로 기억하는 것은 서버가 답한 실패(404 등)만 — 연결 실패까지 기억하면 페이지 첫 로드 때 한 번 끊긴 장이
+ *  그 뒤 모든 그리기 · 도면 불러오기에서 장 짓기 전체를 멈췄다(2026-11-24 사용자 화면 「불러오기 시 장 배치를 안 함」) */
 export function ensure(obs: string): Promise<void> {
   if (models.has(obs) || missing.has(obs)) return Promise.resolve();
   let p = pending.get(obs);
   if (!p) {
-    p = (readJson(`m/${obs}.json`) as Promise<RawModel>)
+    p = readModel(obs)
       .then((d) => { const m = toModel(obs, d); models.set(obs, m); return Promise.all(subIdsOf(m).map(ensure)); })
-      .then(() => undefined, () => { missing.add(obs); });
+      .then(() => undefined, (e) => { pending.delete(obs); if (!(e instanceof TypeError)) missing.add(obs); });
     pending.set(obs, p);
   }
   return p;
