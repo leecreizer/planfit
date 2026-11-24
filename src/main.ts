@@ -8,6 +8,8 @@ import { playBuild3d, previewBuild3d, type BuildStage } from './buildAnim';
 import { disposeTree } from './dispose';
 import { guessHouseImage } from './houseGuess';
 import { houseDevices } from './houseDevices';
+import { houseWardrobes, setWardrobeOpen } from './houseWardrobe';
+import { initWardUi, pickWardPart, renderWardPanel, unpickWard, wardPrompt, WARD_EXAMPLES } from './houseWardUi';
 import { houseLampFx } from './houseLights';
 import { kitchenOf, kitchenRoomOf, kitchenHouse } from './houseKitchen';
 import type { HouseInfo } from './house';
@@ -257,9 +259,12 @@ function rebuildRoom() {
   if (hg) ro.group.add(hg);
   const hd = houseDevices(d, () => stage.invalidate(true));          // 집 전체 설비의 실물 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)
   if (hd) ro.group.add(hd);
+  const hw = houseWardrobes(d, () => { paintDoors(); stage.reprobe(); stage.invalidate(true); });        // 안방 붙박이장 — 붙박이장 플래너의 장을 그대로(벽은 자동)
+  if (hw) ro.group.add(hw);
   const hl = houseLampFx(d);           // 집 천장 조명 등기구 — 방마다 메인 · 복도 다운라이트(빛은 라이트맵에 굽는다)
   if (hl) ro.group.add(hl);
   stage.setRoom(ro, d);
+  renderSpaces();
   if (buildHide) ro.group.visible = false;   // 도면 불러오는 중 — 3D 생성 애니메이션이 드러낸다
   plan.render(d, current);
 }
@@ -343,7 +348,7 @@ async function rebuildKitchen() {
   stage.setKitchen(k.group);
   if (buildHide) k.group.visible = false;
   lastKitchen = k;
-  setDoors(k.doors, doorsT);
+  paintDoors();
   islLive = null;
   islBuilt = current.island ? { x: current.island.cx, z: current.island.cz, rot: current.island.rot } : null;
   if (islandSel) { if (current.island) { markIsland(); renderIslandInfo(); } else unpickIsland(); }
@@ -1636,6 +1641,8 @@ async function runPrompt() {
   const text = inp.value.trim();
   if (!text) return;
   const out = $('#prompt-out'), go = $<HTMLButtonElement>('#prompt-go');
+  // 붙박이장을 고른 동안은 붙박이장 구성(붙박이장 플래너 말로 배치)
+  if (wardSel) { out.innerHTML = await wardPrompt(wardSel, text); return; }
   const p = aiSel.value as 'rule' | AiProvider;
   const before = JSON.stringify(d);
   let r: { applied: string[]; unknown: string[]; reply?: string };
@@ -2070,7 +2077,7 @@ function endPreview(apply: boolean, rebuild = true) {
     adoptIslandCfg();   // 바꿔 끼우며 아일랜드 길이가 바뀌었으면 설계에
     // 그 장 문은 지금 문 상태로 — 폴딩 문은 원본 변수라 다시 계산
     if (FOLD_KEYS.has(p.item.key)) void rebuildKitchen();
-    else { if (lastKitchen) setDoors(lastKitchen.doors, doorsT); stage.invalidate(true); scheduleCommit(); }
+    else { paintDoors(); stage.invalidate(true); scheduleCommit(); }
   } else {
     current = p.base;
     plan.render(d, current);
@@ -2176,7 +2183,7 @@ function focusOn(obj: THREE.Object3D, it: Item, ds: DoorPart[]) {
   setDoors(ds, 1);
   lastKitchen.group.updateMatrixWorld(true);
   const bb = new THREE.Box3().setFromObject(obj);
-  setDoors(ds, doorsT);
+  paintDoors();
   frontView(bb, new THREE.Vector3(it.frame.n[0], 0, it.frame.n[1]).normalize(), it.level === 'base' ? [28, 42, 56, 70] : [6, 18, 30], obj);
 }
 /** 카메라 옮기기(0.5초, 부드럽게) */
@@ -3149,20 +3156,62 @@ document.querySelectorAll<HTMLElement>('[data-view]').forEach((b) => b.addEventL
   document.querySelectorAll('[data-view]').forEach((x) => x.classList.toggle('on', (x as HTMLElement).dataset.view === kind));
   stage.view(kind, d);
 }));
-// 문 열기 — 여닫이 · 플랩 · 서랍 · 식세 전부 (다시 누르면 닫힘). 다시 만들어도 열린 상태 유지
+// 문 열기 — 아무것도 안 골랐으면 전부(부엌 장 여닫이 · 플랩 · 서랍 · 식세 + 방 붙박이장), 장이나 붙박이장을 골랐으면 그것만(다시 누르면 닫힘).
+//   다시 만들어도 열린 상태 유지. 사용자 2026-11-24 「아무것도 선택 안 한 상태에서 도어 열림을 누르면 다 열리던지 해당 장들을 선택해서 누르면 해당 장만 열리는」
 let doorsT = 0, doorsTo = 0, doorsAt = 0;
+/** 골라서 연 것 — 부엌 장(Item) · 붙박이장('w:방id'). 전부 열기(doorsT)와 둘 중 큰 쪽만큼 열린다 */
+const doorSel = new Map<Item | string, { t: number; to: number }>();
+const ease = (t: number) => t * t * (3 - 2 * t);
+/** 지금 문 상태를 장면에 — 전부 열기 + 골라서 연 것 */
+function paintDoors() {
+  const g = ease(doorsT);
+  if (lastKitchen) {
+    setDoors(lastKitchen.doors, g);
+    for (const { item, obj } of lastKitchen.items) { const s = doorSel.get(item); if (s && s.t > doorsT) setDoors(doorsOf(obj), ease(s.t)); }
+  }
+  stage.room?.group.getObjectByName('house-wardrobes')?.children.forEach((w) => setWardrobeOpen(w, Math.max(doorsT, doorSel.get('w:' + w.userData.wardRoom)?.t ?? 0)));
+  // 문이 열린 부엌 장은 그동안 라이트맵 없이(scene setUnlit) — 열린 장 묶음이 바뀔 때만
+  const open = lastKitchen ? lastKitchen.items.filter(({ item, obj }) => Math.max(doorsT, doorSel.get(item)?.t ?? 0) > 0.01 && doorsOf(obj).length).map((x) => x.obj) : [];
+  const key = open.map((o) => o.uuid).join(',');
+  if (key !== unlitKey) { unlitKey = key; stage.setUnlit(open); }
+}
+let unlitKey = '';
 function animDoors(now: number) {
   const dt = Math.min(0.1, (now - doorsAt) / 1000); doorsAt = now;
-  doorsT = doorsTo > doorsT ? Math.min(doorsTo, doorsT + dt / 0.6) : Math.max(doorsTo, doorsT - dt / 0.6);
-  const e = doorsT * doorsT * (3 - 2 * doorsT);
-  if (lastKitchen) setDoors(lastKitchen.doors, e);
+  const step = (t: number, to: number) => (to > t ? Math.min(to, t + dt / 0.6) : Math.max(to, t - dt / 0.6));
+  doorsT = step(doorsT, doorsTo);
+  let busy = doorsT !== doorsTo;
+  for (const [k, s] of doorSel) { s.t = step(s.t, s.to); if (s.t !== s.to) busy = true; else if (!s.to) doorSel.delete(k); }
+  paintDoors();
   stage.invalidate(true);
-  if (doorsT !== doorsTo) requestAnimationFrame(animDoors);
+  if (busy) requestAnimationFrame(animDoors);
+}
+/** 문 단추 — 지금 고른 것(장 · 붙박이장, 없으면 전부)이 열려 있으면 「문 닫기」 */
+function doorKey(): Item | string | null { return picked ?? (wardSel ? 'w:' + wardSel : null); }
+function paintDoorBtn() {
+  const k = doorKey(), open = k ? Math.max(doorsTo, doorSel.get(k)?.to ?? 0) : doorsTo;
+  $('#t-doors').classList.toggle('on', !!open);
+  $('#t-doors').dataset.tip = (open ? '문 닫기' : '문 열기') + (k ? ' — 고른 장' : ' — 전부');
 }
 $('#t-doors').addEventListener('click', () => {
-  doorsTo = doorsTo ? 0 : 1;
-  $('#t-doors').classList.toggle('on', !!doorsTo);
-  $('#t-doors').dataset.tip = doorsTo ? '문 닫기' : '문 열기';
+  const k = doorKey();
+  if (!k) {
+    doorsTo = doorsTo ? 0 : 1;
+    if (!doorsTo) for (const s of doorSel.values()) s.to = 0;   // 전부 닫기 — 골라서 연 것도
+  } else {
+    const s = doorSel.get(k) ?? { t: doorsT, to: doorsTo };
+    const open = Math.max(doorsTo, s.to);
+    // 전부 열린 상태에서 고른 장만 닫으면 — 전부 열기를 풀고 나머지 장은 열린 채로 둔다
+    if (open && doorsTo) {
+      for (const { item } of lastKitchen?.items ?? []) if (item !== k) doorSel.set(item, { t: 1, to: 1 });
+      stage.room?.group.getObjectByName('house-wardrobes')?.children.forEach((w) => { const wk = 'w:' + w.userData.wardRoom; if (wk !== k) doorSel.set(wk, { t: 1, to: 1 }); });
+      doorsT = doorsTo = 0;
+      s.t = 1;
+    }
+    s.to = open ? 0 : 1;
+    doorSel.set(k, s);
+  }
+  paintDoorBtn();
   doorsAt = performance.now(); requestAnimationFrame(animDoors);
 });
 // 보기 · 실사 · 조명 · 후처리 · 성능 — 붙박이장 플래너와 같은 메뉴
@@ -3352,6 +3401,64 @@ lookPop.querySelectorAll<HTMLElement>('[data-look]').forEach((b) => b.addEventLi
   setLook(b.dataset.look!); viewCfg.look = b.dataset.look; saveView();
 }));
 if (viewCfg.look) setLook(viewCfg.look);
+// 벽 표시(집 모드) — 쿠지알러처럼: 외벽 · 벽 전체 켜고 끄기 + 자동 숨김(기본 끔). 공간 고르기는 화면 위 「공간」(다른 공간 숨김 · 카메라 쪽 벽 반투명).
+//   사용자 2026-11-24 「벽 사라지는 게 좀 이상함 쿠지알러 설계를 참고해서 구현해봐」 — 쿠지알러 도움말: 아래 눈 메뉴로 외벽 · 벽 전체 숨기기, 방을 고르면 다른 방은 숨고 앞 벽은 투명
+type WallAuto = 'off' | 'between' | 'room';
+const wallCfg = { exterior: true, walls: true, auto: 'off' as WallAuto, ...((viewCfg as Record<string, unknown>).wall as object | undefined) };
+const paintWallMenu = () => {
+  lookPop.querySelectorAll<HTMLElement>('[data-wallshow]').forEach((x) => x.classList.toggle('on', !!wallCfg[x.dataset.wallshow as 'exterior' | 'walls']));
+  lookPop.querySelectorAll<HTMLElement>('[data-wallauto]').forEach((x) => x.classList.toggle('on', x.dataset.wallauto === wallCfg.auto));
+};
+const applyWallCfg = () => { stage.setWallView({ exterior: wallCfg.exterior, walls: wallCfg.walls, auto: wallCfg.auto }); paintWallMenu(); (viewCfg as Record<string, unknown>).wall = wallCfg; saveView(); };
+lookPop.querySelectorAll<HTMLElement>('[data-wallshow]').forEach((b) => b.addEventListener('click', () => { const k = b.dataset.wallshow as 'exterior' | 'walls'; wallCfg[k] = !wallCfg[k]; applyWallCfg(); }));
+lookPop.querySelectorAll<HTMLElement>('[data-wallauto]').forEach((b) => b.addEventListener('click', () => { wallCfg.auto = b.dataset.wallauto as WallAuto; applyWallCfg(); }));
+applyWallCfg();
+// 현재 공간만 — 평면도에서 방을 눌러 공간을 고르고 평면도 머리 「현재 공간만」을 누르면 그 공간만 3D 로(다른 공간 숨김 · 카메라 쪽 벽 반투명).
+//   다시 누르면 집 전체. 사용자 2026-11-24 「공간 보기를 탑 메뉴에서 선택하지 말고 평면도에서 공간 선택해서 현재 공간만 보기 메뉴를 누르면 현재 공간만 3D 로」
+let pickedSpace: string | null = null;
+function renderSpaces() {
+  // 방을 다시 지을 때마다 — 첫 짓기는 이 줄보다 먼저 돌 수 있어 요소를 직접 찾는다
+  const sps = stage.houseSpaces(), btn = $('#pz-space');
+  btn.hidden = !sps.length;
+  if (pickedSpace && !sps.some((x) => x.id === pickedSpace)) pickedSpace = null;
+  if (stage.wallView.space && !sps.some((x) => x.id === stage.wallView.space)) stage.setWallView({ space: null });
+  btn.classList.toggle('on', !!stage.wallView.space);
+}
+const spaceOfRoom = (rid: string) => stage.houseSpaces().find((x) => (x as unknown as { rooms: string[] }).rooms.includes(rid)) ?? null;
+/** 3D 화면 가운데(궤도 중심)가 든 공간 */
+function spaceAtTarget() {
+  const t = stage.controls.target;
+  return stage.houseSpaces().find((x) => x.polys.some((pl) => { let c = false; for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) { const [xi, zi] = pl[i], [xj, zj] = pl[j]; if ((zi > t.z) !== (zj > t.z) && t.x < ((xj - xi) * (t.z - zi)) / (zj - zi) + xi) c = !c; } return c; })) ?? null;
+}
+function showSpace(id: string | null) {
+  stage.setWallView({ space: id });
+  $('#pz-space').classList.toggle('on', !!id);
+  const sp = stage.houseSpaces().find((x) => x.id === id);
+  if (!sp) return;
+  // 공간을 담는 시점 — 지금 보는 방향 그대로, 공간 둘레가 화면에 들어오게
+  const xs = sp.polys.flat().map((p) => p[0]), zs = sp.polys.flat().map((p) => p[1]);
+  const c = new THREE.Vector3((Math.min(...xs) + Math.max(...xs)) / 2, 1.0, (Math.min(...zs) + Math.max(...zs)) / 2);
+  const r = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2;
+  const dir = stage.camera.position.clone().sub(stage.controls.target).normalize();
+  if (dir.y < 0.35) { dir.y = 0.35; dir.normalize(); }   // 너무 낮으면 벽 위로 내려다보게
+  const dist = Math.max(3, r / Math.tan((stage.camera.fov * Math.PI) / 360) * 1.1);
+  flyCam(c.clone().addScaledVector(dir, dist), c);
+}
+plan.onPickRoom = (rid) => {
+  const sp = spaceOfRoom(rid);
+  pickedSpace = sp?.id ?? null;
+  plan.spaceRooms = sp ? new Set((sp as unknown as { rooms: string[] }).rooms) : null;
+  plan.render(d, current);
+  // 현재 공간만 보는 중이면 고른 공간으로 바로
+  if (stage.wallView.space && pickedSpace && pickedSpace !== stage.wallView.space) showSpace(pickedSpace);
+};
+$('#pz-space').addEventListener('click', () => {
+  if (stage.wallView.space) { showSpace(null); return; }
+  const id = pickedSpace ?? spaceAtTarget()?.id ?? null;
+  if (!id) { say('평면도에서 볼 공간(방)을 눌러 고른 뒤 누르세요'); setTimeout(() => say(null), 3000); return; }
+  if (!pickedSpace) { pickedSpace = id; const sp = stage.houseSpaces().find((x) => x.id === id); plan.spaceRooms = sp ? new Set((sp as unknown as { rooms: string[] }).rooms) : null; plan.render(d, current); }
+  showSpace(id);
+});
 renderPop.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => b.addEventListener('click', async () => {
   const mode = b.dataset.mode as RenderMode;
   renderPop.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
@@ -3362,6 +3469,7 @@ renderPop.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => b.addEvent
   await stage.setMode(mode);
 }));
 stage.onStatus = (t) => { $('#samples').textContent = t; };
+stage.onFail = (t) => { say(`${t} — 실시간 화면으로 돌아갑니다`); setTimeout(() => say(null), 9000); };
 // 실사 메뉴 표시 — 지금 실제 방식으로(사용자 지시 2026-11-06 「렌더링모드 표시가 기본모드가 아닌데 계속 기본모드로 표시」).
 // 메뉴는 누를 때만 바뀌어서, 저장된 후처리 · 후처리 메뉴 · 성능 단계로 SSR · SSS 가 켜져 있어도 「실시간 (기본)」으로 보였다.
 // 실시간에서 SSR · SSS 가 켜져 있으면 ④ 고품질로 본다
@@ -3377,7 +3485,7 @@ stage.onModeChange = syncRenderMenu;
 syncRenderMenu();
 // 굽기 · 서펠 결과를 다시 쓸 열쇠 — 설계 · 배치안 · 문 열림
 // 부엌을 다시 지을 때마다 판 번호를 올린다 — 장 폭 · 자리만 바꾼 편집(개수 · 설계 같음)도 다른 장면으로 보게(예전엔 굽기가 옛 결과를 다시 보였다)
-stage.stateKey = () => JSON.stringify([d, current?.id, kitchenVer, doorsTo]);
+stage.stateKey = () => JSON.stringify([d, current?.id, kitchenVer, doorsTo, [...doorSel].map(([k, v]) => [typeof k === 'string' ? k : current?.items.indexOf(k), v.to])]);
 // 성능 — PC 사양에 맞춘 화질 단계(사용자 지시 2026-11-06). 자동은 그래픽 카드를 보고 고르고, 3D 를 돌릴 때 버벅이면 한 단계씩 낮춘다.
 // 올리는 건 사용자가 직접(자동으로 오르내리면 화면이 출렁인다). 고른 단계는 이 브라우저에 저장
 const PERF_KEY = 'kitchen-planner.perf';
@@ -3701,7 +3809,15 @@ function setMepPos(ref: string, f: string, v: number) {
   else { const key = ref as InletKey; cfg.inlets = { ...(cfg.inlets ?? {}), [key]: { x: Math.round(x), z: Math.round(z), ...(INLET_INFO[key].mount === 'wall' ? { y: Math.round(y) } : {}) } }; }
   saveDesign(d); mepChanged(); pickMep(ref);
 }
-// 평면도 창 크기 — 오른쪽 위 손잡이를 끌어서(창은 왼쪽 아래에 붙어 있다). 크기는 저장
+// 평면도 창 크기 — 오른쪽 아래 손잡이를 끌어서(창은 왼쪽 위에 붙어 있다). 크기는 저장
+// 장 정보 창은 평면도 오른쪽에 — 평면도 폭(보일 때)을 --plan-off 로 알린다
+{
+  const box = $('#plan-box'), vp = $('#viewport');
+  const off = () => vp.style.setProperty('--plan-off', box.hidden ? '0px' : `${Math.round(box.getBoundingClientRect().width) + 12}px`);
+  new ResizeObserver(off).observe(box);
+  new MutationObserver(off).observe(box, { attributes: true, attributeFilter: ['hidden'] });
+  off();
+}
 {
   const box = $('#plan-box'), grip = box.querySelector<HTMLElement>('.plan-resize')!;
   const vcfg = viewCfg as { planW?: number; planH?: number };
@@ -3714,7 +3830,7 @@ function setMepPos(ref: string, f: string, v: number) {
   if (vcfg.planW && vcfg.planH) setSize(vcfg.planW, vcfg.planH);
   let st: { x: number; y: number; w: number; h: number } | null = null;
   grip.addEventListener('pointerdown', (e) => { const r = box.getBoundingClientRect(); st = { x: e.clientX, y: e.clientY, w: r.width, h: r.height }; grip.setPointerCapture(e.pointerId); e.preventDefault(); });
-  grip.addEventListener('pointermove', (e) => { if (st) setSize(st.w + (e.clientX - st.x), st.h - (e.clientY - st.y)); });
+  grip.addEventListener('pointermove', (e) => { if (st) setSize(st.w + (e.clientX - st.x), st.h + (e.clientY - st.y)); });   // 창은 왼쪽 위에 붙어 있다 — 오른쪽 아래 손잡이
   grip.addEventListener('pointerup', () => { if (st) { st = null; saveView(); } });
   grip.addEventListener('dblclick', () => { box.style.width = box.style.height = ''; box.classList.remove('sized'); delete vcfg.planW; delete vcfg.planH; saveView(); });
 }
@@ -3976,6 +4092,64 @@ hist.sync(encode({ design: d, plan: current }));
 renderHistory();
 void rebuildKitchen();
 aim();
+/* ───────── 오른쪽 메뉴 — 누른 것에 맞게 ─────────
+ * 부엌 장 · 부엌 요소 → 부엌 메뉴, 방 붙박이장 → 붙박이장 메뉴, 빈 곳 → 메뉴를 숨긴다(3D 옆 아이콘은 그대로).
+ * 사용자 2026-11-24 「부엌 장을 누르면 부엌에 대한 메뉴, 수납장을 누르면 수납 관련 메뉴」 · 「빈 곳을 누르면 정보가 없으니까 아이콘만 그대로고 메뉴 쪽이 숨김」 */
+let wardSel: string | null = null;
+function setPanel(mode: 'kitchen' | 'ward' | 'off') {
+  $('#app').classList.toggle('panel-off', mode === 'off');
+  $('#panel').classList.toggle('ward', mode === 'ward');
+  $('#ward-panel').hidden = mode !== 'ward';
+  // 아래 입력줄 — 붙박이장을 고른 동안은 붙박이장 구성(말로 배치)
+  $('#prompt-bar').classList.toggle('ward', mode === 'ward');
+  $<HTMLInputElement>('#prompt').placeholder = mode === 'ward' ? '원하는 붙박이장 구성을 말해 주세요 — 예) 긴 옷이 많아요, 서랍 위주로' : promptHint;
+  if (mode !== 'ward' && wardSel) { wardSel = null; unpickWard(); stage.highlight(null); }
+}
+const promptHint = $<HTMLInputElement>('#prompt').placeholder;
+const wardObj = (rid: string) => stage.room?.group.getObjectByName('wardrobe-' + rid) ?? null;
+/** 붙박이장만 다시 — 방 전체(벽 · 라이트맵)는 그대로 두고 장 묶음만 바꿔 끼운다. 다 지으면 after */
+function rebuildWardrobes(after?: () => void) {
+  const g = stage.room?.group;
+  if (!g) return;
+  g.getObjectByName('house-wardrobes')?.removeFromParent();   // 장은 캐시가 공유로 쥐고 있다(houseWardrobe) — 놓지 않는다
+  const hw = houseWardrobes(d, () => { const o = wardSel && wardObj(wardSel); if (o) stage.highlight(o); paintDoors(); stage.reprobe(); stage.invalidate(true); after?.(); });
+  if (hw) g.add(hw);
+  stage.invalidate(true);
+}
+initWardUi({
+  d: () => d,
+  changed: (after) => { saveDesign(d); rebuildWardrobes(after); },
+  wardObj,
+  isOpen: (rid) => Math.max(doorsT, doorSel.get('w:' + rid)?.t ?? 0) > 0.5,
+  highlight: (o) => stage.highlight(o),
+});
+stage.onPickWardrobe = (rid, obj, point) => {
+  pick(null);
+  wardSel = rid;
+  setPanel('ward');
+  stage.highlight(wardObj(rid));
+  void renderWardPanel(rid);
+  pickWardPart(rid, obj, point);
+  paintDoorBtn();
+};
+stage.onPickEmpty = () => { setPanel('off'); paintDoorBtn(); };
+// 붙박이장 말로 배치 예시 — 붙박이장을 고른 동안만 보인다(부엌 예시 대신)
+{
+  const ex = document.createElement('div'); ex.className = 'prompt-ex ward-ex';
+  for (const t of WARD_EXAMPLES) { const b = document.createElement('button'); b.textContent = t; b.addEventListener('click', () => { $<HTMLInputElement>('#prompt').value = t; void runPrompt(); }); ex.append(b); }
+  $('#prompt-bar .prompt-ex').after(ex);
+}
+// 부엌 쪽을 고르면 부엌 메뉴 — 고르는 콜백마다 감싼다(닫기 · 해제로 부르는 null 은 빼고)
+{
+  const st = stage as unknown as Record<string, ((...a: unknown[]) => void) | undefined>;
+  for (const k of ['onPickItem', 'onPickOpening', 'onPickHob', 'onPickIsland', 'onPickDining', 'onPickLamp', 'onPickWall', 'onPickWallEnd', 'onPickSplash', 'onPickMep']) {
+    const f = st[k];
+    if (!f) continue;
+    const always = k !== 'onPickItem' && k !== 'onPickOpening';
+    st[k] = (...a: unknown[]) => { if (always || a[0] != null) setPanel('kitchen'); f(...a); paintDoorBtn(); };
+  }
+}
+
 // 시험용
 (window as unknown as Record<string, unknown>).__kp = { playBuild3d, houseEdit, d, stage, get cands() { return cands; }, get current() { return current; }, get kitchen() { return lastKitchen; }, replan, resizeItem, nudgeItem, dragItem, rebuildKitchen, pick, pickOpening, moveOpening, plan, swapItem, runRobot, addBeside, removeItem, get robotRun() { return robotRun; }, pickLamp, get lampSel() { return lampSel; }, robotPath, wallLength: (w: WallId) => wallLength(d.room, w), cabSpan: (w: WallId) => cabSpan(d, w),
   moveItemTo, widthOptions, hist, undo, redo, commit, fileText: () => toFile({ design: d, plan: current }, { app: `kitchen-planner ${pkg.version}` }), openText: (t: string) => applySnapshot(fromFile(t), true), importHouse, loadPlanImage,

@@ -150,6 +150,11 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
     return sf ? { mat: texMat(sf, 0.92), size: sf.size } : { mat: paint, size: null };
   };
 
+  // 벽 마디(도면 벽 하나 — 중심선 · 두께, 엔진 좌표 m) — 화면에서 카메라와 보는 곳 사이 벽을 숨길 때 벽마다 따로 숨긴다(scene). 벽 면 · 윗면 · 문 · 창 · 벽에 붙은 것이
+  //   어느 마디인지 userData.houseWall 로 적는다(사용자 2026-11-24 「부엌장처럼 벽과 수납장, 상품이 카메라에 컬링되도록」)
+  const segs = h.walls.map((w) => ({ id: w.id, a: [(w.a[0] - at.x) * S, (w.a[1] - at.z) * S] as [number, number], b: [(w.b[0] - at.x) * S, (w.b[1] - at.z) * S] as [number, number], t: w.t * S }));
+  g.userData.wallSegs = segs;
+  const segOf = (x: number, z: number) => nearestSeg(segs, x, z)?.id ?? '';
   for (const c of [...g.children]) {
     const m = c as THREE.Mesh, tag = m.userData.house as string | undefined, rid = m.userData.houseRoom as string | undefined;
     if (!m.isMesh) continue;
@@ -166,7 +171,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       continue;
     }
     if (tag === 'floor') { m.name = 'house-base'; continue; }
-    if (tag === 'wall-top') { m.name = 'house-cap'; continue; }
+    if (tag === 'wall-top') { splitBySeg(m, 'house-cap', segOf); continue; }
     if (tag === 'blocked' || (tag === 'wall' && m.geometry.type !== 'BufferGeometry')) { m.name = 'house-solid'; continue; }
     if (tag !== 'wall') continue;
     // 벽 몸통(집 전체가 한 덩어리 — 축에 맞는 네모 면, 면마다 꼭짓점 6개) → 면이 보는 방별로 나눈다
@@ -188,11 +193,12 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
         const tx = -nz, tz = nx;
         for (const [a, b] of [[0.3, 0], [0.15, 0.3], [0.15, -0.3], [0.45, 0]]) { rm = roomAt(cx + nx * a + tx * b, cz + nz * a + tz * b); if (rm) break; }
       }
-      const key = rm?.id ?? '';
+      const key = (rm?.id ?? '') + '|' + segOf(cx, cz);
       let b = parts.get(key); if (!b) parts.set(key, b = { p: [], n: [] });
       for (let k = 0; k < 6; k++) { b.p.push(pos.getX(q + k), pos.getY(q + k), pos.getZ(q + k)); b.n.push(nx, ny, nz); }
     }
-    for (const [key, b] of parts) {
+    for (const [kk, b] of parts) {
+      const [key, seg] = kk.split('|');
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3));
       // 벽지 — UV 는 실제 크기(m) ÷ 벽지 한 장 크기. 세운 면은 벽 따라 · 높이, 위 · 아래를 보는 면(창 아래 · 문 위)은 평면 그대로
@@ -208,12 +214,52 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
         geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       }
       const w = new THREE.Mesh(geo, pp?.mat ?? m.material); w.castShadow = w.receiveShadow = true;
-      w.name = key ? 'house-wall' : 'house-out'; w.userData.house = 'wall';
+      w.name = key ? 'house-wall' : 'house-out'; w.userData.house = 'wall'; if (seg) w.userData.houseWall = seg;
       if (key) { w.userData.houseRoom = key; w.userData.lmCell = cellOf(key); w.userData.lmGroup = groupOf(key); w.userData.lmFar = farOf(key); w.userData.lmRank = rankOf(key); }
       g.add(w);
     }
     m.removeFromParent(); m.geometry.dispose();
   }
+  // 문 · 창 — 가운데가 든 벽 마디
+  for (const c of g.children) if (/^house-(door|window|entry-door)$/.test(c.name)) { const b = new THREE.Box3().setFromObject(c).getCenter(new THREE.Vector3()); const sg = segOf(b.x, b.z); if (sg) c.userData.houseWall = sg; }
+  // 방 벽 면 — 벽 마디마다 어느 쪽에 어느 방이 있나(벽을 따라 0.5m 마다 양옆 0.15m 를 찍어 본다). n = 그 방 안쪽, p = 그 면 위 한 점(엔진 m).
+  //   화면(scene)이 쓴다 — 고른 공간의 벽 · 카메라 쪽 벽(반투명) · 외벽(한쪽에만 방) 가리기
+  const faces: { seg: string; room: string; n: [number, number]; p: [number, number] }[] = [];
+  for (const sg of segs) {
+    const dx = sg.b[0] - sg.a[0], dz = sg.b[1] - sg.a[1], L = Math.hypot(dx, dz);
+    if (L < 0.05) continue;
+    const ux = dx / L, uz = dz / L, nx = -uz, nz = ux;
+    for (const side of [1, -1]) {
+      const got = new Set<string>();
+      for (let t = Math.min(0.25, L / 2); t < L; t += 0.5) {
+        const cx = sg.a[0] + ux * t, cz = sg.a[1] + uz * t, o = sg.t / 2 + 0.15;
+        const r = roomAt(cx + nx * side * o, cz + nz * side * o);
+        if (r) got.add(r.id);
+      }
+      for (const rid of got) faces.push({ seg: sg.id, room: rid, n: [nx * side, nz * side], p: [sg.a[0] + nx * side * sg.t / 2, sg.a[1] + nz * side * sg.t / 2] });
+    }
+  }
+  g.userData.wallFaces = faces;
+  // 공간 — 벽 없이 이어진 방들은 한 공간(라이트맵 묶음과 같은 기준). 화면 위 「공간 선택」 목록 · 고른 공간만 보이기에 쓴다(쿠지알러 방 선택 —
+  //   고르면 다른 방은 숨고 앞 벽은 투명, 사용자 2026-11-24 「쿠지알러 설계를 참고해서 구현해봐」). poly = 방 다각형(엔진 m), kitchen = 부엌 엔진 방이 든 공간
+  const spaces = new Map<string, { id: string; name: string; kind: string; rooms: string[]; polys: [number, number][][]; kitchen: boolean }>();
+  for (const r of rooms) {
+    const k = groupOf(r.id);
+    let sp = spaces.get(k);
+    if (!sp) spaces.set(k, sp = { id: k, name: '', kind: r.kind, rooms: [], polys: [], kitchen: false });
+    sp.rooms.push(r.id);
+    sp.polys.push(r.poly.map((p) => [(p[0] - at.x) * S, (p[1] - at.z) * S] as [number, number]));
+    if (r.id === kRoom?.id) sp.kitchen = true;
+  }
+  const RANK = ['living', 'kitchen', 'bed', 'dress', 'bath', 'utility', 'balcony', 'entry'];
+  for (const sp of spaces.values()) {
+    const rs = sp.rooms.map((id) => roomById.get(id)!).filter(Boolean);
+    const names = [...new Set(rs.map((r) => r.name).filter(Boolean))];
+    const main = rs.slice().sort((a2, b2) => (RANK.indexOf(a2.kind) + 99) % 99 - (RANK.indexOf(b2.kind) + 99) % 99)[0];
+    sp.kind = main?.kind ?? sp.kind;
+    sp.name = names.join(' · ');
+  }
+  g.userData.spaces = [...spaces.values()].filter((sp) => sp.name);
   // 천장 — 방마다 한 장(방 모양 그대로, 아래를 본다), 높이 H. 이름 'ceiling' 이라 위에서 내려다보면 화면에서 숨는다(scene)
   const cm = new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.9, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
   for (const r of rooms) {
@@ -248,6 +294,41 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   }
   g.name = 'house';
   return g;
+}
+
+export type WallSeg = { id: string; a: [number, number]; b: [number, number]; t: number };
+/** 점(엔진 m)에서 가장 가까운 벽 마디(중심선 거리) — 없거나 0.5m 넘게 떨어지면 undefined */
+export function nearestSeg(segs: WallSeg[], x: number, z: number, max = 0.5): WallSeg | undefined {
+  let best: WallSeg | undefined, bd = max;
+  for (const s of segs) {
+    const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1], L2 = dx * dx + dz * dz || 1e-9, t = Math.max(0, Math.min(1, ((x - s.a[0]) * dx + (z - s.a[1]) * dz) / L2));
+    const dd = Math.hypot(x - s.a[0] - dx * t, z - s.a[1] - dz * t);
+    if (dd < bd) { bd = dd; best = s; }
+  }
+  return best;
+}
+/** 메시를 삼각형 가운데가 든 벽 마디별로 나눈다(벽 윗면) — 같은 재질 · 이름, userData.houseWall */
+function splitBySeg(m: THREE.Mesh, name: string, segOf: (x: number, z: number) => string) {
+  const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+  const pos = src.getAttribute('position'), nor = src.getAttribute('normal');
+  const parts = new Map<string, { p: number[]; n: number[] }>();
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3, cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+    const k = segOf(cx, cz);
+    let b = parts.get(k); if (!b) parts.set(k, b = { p: [], n: [] });
+    for (let j = 0; j < 3; j++) { b.p.push(pos.getX(i + j), pos.getY(i + j), pos.getZ(i + j)); if (nor) b.n.push(nor.getX(i + j), nor.getY(i + j), nor.getZ(i + j)); }
+  }
+  m.updateMatrix();
+  for (const [k, b] of parts) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3));
+    if (b.n.length) geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3)); else geo.computeVertexNormals();
+    const o = new THREE.Mesh(geo, m.material); o.name = name; o.userData = { ...m.userData }; if (k) o.userData.houseWall = k;
+    o.castShadow = m.castShadow; o.receiveShadow = m.receiveShadow; o.matrix.copy(m.matrix); o.matrix.decompose(o.position, o.quaternion, o.scale);
+    m.parent!.add(o);
+  }
+  if (src !== m.geometry) src.dispose();
+  m.removeFromParent(); m.geometry.dispose();
 }
 
 /** 집 안(바닥이 깔린 사각형들 · 바닥 ~ 천장) — 라이트맵은 이 안을 보는 면만 굽는다. 엔진 좌표 m. 집 모드가 아니면 null */

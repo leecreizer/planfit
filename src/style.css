@@ -7,17 +7,21 @@
 html, body { margin: 0; height: 100%; font-family: var(--font); color: var(--ink); background: #fff; }
 button { font: inherit; cursor: pointer; color: inherit; }
 input { font: inherit; }
-#app { display: grid; grid-template-columns: minmax(0, 1fr) 440px; height: 100vh; }
-#viewport { position: relative; background: #e9edf0; overflow: hidden; }
+/* 3D 는 늘 화면 전체 — 오른쪽 메뉴는 그 위에 떠서 열리고 닫힌다(사용자 2026-11-24 「화면 비율은 똑같이 하고 메뉴는 그 위에 팝업처럼」).
+ * --pw = 지금 메뉴가 덮는 폭 — 오른쪽에 붙는 아이콘 · 떠 있는 창은 그만큼 안쪽으로 */
+#app { --pw: 440px; position: relative; height: 100vh; overflow: hidden; }
+#app.panel-off { --pw: 0px; }
+#viewport { position: absolute; inset: 0; background: #e9edf0; overflow: hidden; }
 #three { position: absolute; inset: 0; }
 #three canvas { display: block; width: 100%; height: 100%; }
 
-.tools { position: absolute; right: 16px; top: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
+.tools { position: absolute; right: calc(16px + var(--pw)); top: 16px; transition: right .2s; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
 .tools button { width: 48px; height: 48px; border-radius: 50%; border: 0; background: rgba(255,255,255,.94); box-shadow: 0 2px 8px rgba(0,0,0,.12); color: #333; display: grid; place-items: center; position: relative; }
 .tools button.on { background: #111; color: #fff; }
 .tools button[data-tip]:hover::after { content: attr(data-tip); position: absolute; right: 56px; top: 50%; transform: translateY(-50%); background: #111; color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
 
-#plan-box { position: absolute; left: 16px; bottom: 16px; width: min(440px, 46%); background: rgba(255,255,255,.96); border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.14); padding: 10px 12px 8px; z-index: 5; }
+/* 평면도 — 3D 왼쪽 위(사용자 2026-11-24 「평면도를 왼쪽 상단으로」). 장 정보 창은 그 오른쪽(--plan-off) */
+#plan-box { position: absolute; left: 16px; top: 16px; width: min(440px, 46%); background: rgba(255,255,255,.96); border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.14); padding: 10px 12px 8px; z-index: 5; }
 #plan-box[hidden] { display: none; }
 .plan-head { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; min-width: 0; }
 /* 단추가 늘면(도면 · 설비) 머리가 좁아 제목 · 단추 글씨가 두 줄로 깨졌다(사용자 2026-11-18) — 제목 · 단추는 한 줄 고정, 안내 글만 줄여 말줄임 */
@@ -30,22 +34,24 @@ input { font: inherit; }
    오른쪽 도구 단추 · 아래 프롬프트 줄 자리는 비워 둔다. 정보 창은 3D 작은 창 위까지만(넘치면 스크롤) */
 .tools .t-dim b { font-size: 14px; font-weight: 800; letter-spacing: .02em; }
 #viewport { --inset-w: min(440px, 46%); --inset-h: 320px; }
-#viewport.v2d #plan-box { left: 0; top: 0; right: 0; bottom: 0; width: auto !important; height: auto !important; border-radius: 0; box-shadow: none; background: #fff; padding: 16px 80px 104px 16px; display: flex; flex-direction: column; z-index: 1; }
+#viewport.v2d #plan-box { left: 0; top: 0; right: 0; bottom: 0; width: auto !important; height: auto !important; border-radius: 0; box-shadow: none; background: #fff; padding: 16px calc(80px + var(--pw)) 104px 16px; display: flex; flex-direction: column; z-index: 1; }
 #viewport.v2d #plan-box .plan-resize { display: none; }
 #viewport.v2d #plan-box .plan-head { font-size: 14px; }
 #viewport.v2d #plan { order: 2; flex: 1; min-height: 0; }
 #viewport.v2d #plan .plan-svg { height: 100%; }
 #viewport.v2d #plan-flow { order: 1; margin: 0 0 6px; }
 #viewport.v2d #three { inset: auto; left: 16px; bottom: 16px; width: var(--inset-w); height: var(--inset-h); border-radius: 12px; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.18); z-index: 5; background: #e9edf0; }
-#viewport.v2d #item-info { max-height: calc(100% - 48px - var(--inset-h)); }
+#viewport.v2d #item-info { max-height: calc(100% - 48px - var(--inset-h)); left: 16px; }
 .plan-zoom { margin-left: auto; display: flex; gap: 4px; flex: none; }
 .plan-zoom button { border: 1px solid var(--line); background: #fff; border-radius: 6px; min-width: 24px; height: 22px; font-size: 12px; padding: 0 6px; white-space: nowrap; flex: none; }
 /* 창 크기 손잡이 — 창이 왼쪽 아래에 붙어 있으므로 오른쪽 위 모서리 */
-.plan-resize { position: absolute; right: 2px; top: 2px; width: 14px; height: 14px; cursor: nesw-resize; border-top: 2px solid #999; border-right: 2px solid #999; border-radius: 0 6px 0 0; }
+.plan-resize { position: absolute; right: 2px; bottom: 2px; width: 14px; height: 14px; cursor: nwse-resize; border-bottom: 2px solid #999; border-right: 2px solid #999; border-radius: 0 0 6px 0; }
 .p-floor { fill: #fbfaf7; }
 .p-wall { fill: #575a5e; }
 /* 집 모드(도면에서 가져온 집) — 방 · 막힌 칸 · 문 · 창 · 방 이름 */
-.p-hroom { stroke: none; }
+.p-hroom { stroke: none; cursor: pointer; }
+/* 고른 공간 — 평면도에서 누른 방의 공간(「현재 공간만」 보기 대상) */
+.p-hroom.on { stroke: #2f6bff; stroke-width: 60; stroke-opacity: .85; fill-opacity: .9; }
 .p-hblock { stroke: #575a5e; stroke-width: 20; }
 .p-hgap { fill: #fff; }
 .p-hwin { stroke: #4f8fd6; stroke-width: 40; }
@@ -65,7 +71,7 @@ input { font: inherit; }
 .p-tri { fill: rgba(47,107,255,.06); stroke: var(--blue); stroke-width: 18; stroke-dasharray: 80 60; }
 .p-sym { stroke: #fff; stroke-width: 20; }
 .p-cab { cursor: pointer; } .p-cab.picked, .p-upper.picked { stroke: #2f6bff; stroke-width: 40; }
-#item-info { position: absolute; left: 16px; top: 16px; width: 280px; background: #fff; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.16); padding: 12px 14px; z-index: 7; font-size: 13px; }
+#item-info { position: absolute; left: calc(16px + var(--plan-off, 0px)); top: 16px; width: 280px; background: #fff; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.16); padding: 12px 14px; z-index: 7; font-size: 13px; }
 #item-info[hidden] { display: none; }
 #item-info .ii-head { display: flex; align-items: baseline; gap: 8px; }
 #item-info .ii-head b { font-size: 15px; }
@@ -113,7 +119,35 @@ input { font: inherit; }
 #status { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); background: rgba(17,17,17,.82); color: #fff; font-size: 13px; padding: 7px 14px; border-radius: 16px; z-index: 6; }
 #status[hidden] { display: none; }
 
-#panel { border-left: 1px solid var(--line); padding: 24px 24px 0; overflow-y: auto; display: flex; flex-direction: column; }
+#panel { position: absolute; top: 0; right: 0; bottom: 0; width: 440px; z-index: 20; background: #fff; border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.08); padding: 24px 24px 0; overflow-y: auto; display: flex; flex-direction: column; transition: transform .2s, visibility 0s; }
+/* 누른 것에 맞는 메뉴 — 빈 곳을 누르면 오른쪽으로 접혀 숨는다(3D 크기는 그대로), 붙박이장을 누르면 붙박이장 메뉴만 */
+#app.panel-off #panel { transform: translateX(100%); visibility: hidden; transition: transform .2s, visibility 0s .2s; }
+#panel.ward > :not(#ward-panel) { display: none !important; }
+#ward-panel .ward-meta { font-size: 12px; color: var(--sub); margin-top: 6px; }
+#ward-panel .ward-types { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+#ward-panel .ward-types .card { cursor: pointer; }
+#ward-panel .ward-types .card img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }
+#ward-panel .ward-types .card:disabled { opacity: .4; cursor: default; }
+#ward-panel .ward-layouts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+#ward-panel .ward-layouts .card { cursor: pointer; } #ward-panel .ward-layouts svg { width: auto; height: 40px; }
+#ward-panel .ward-size { display: flex; gap: 6px; align-items: center; } #ward-panel .ward-size input { width: 120px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
+#ward-panel .ward-hint, #item-info .ward-hint { font-size: 12px; color: var(--sub); line-height: 1.45; margin: 8px 0 0; }
+#ward-panel .ward-foot { position: sticky; bottom: 0; background: #fff; margin: 18px -24px 0; padding: 14px 24px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
+#ward-panel .ward-foot span { font-size: 12px; color: var(--sub); display: block; } #ward-panel .ward-foot b { font-size: 20px; } #ward-panel .ward-foot b small { font-size: 13px; font-weight: 400; margin-left: 2px; }
+#item-info[data-ward] { max-height: calc(100% - 32px); overflow-y: auto; }
+#item-info .ward-seg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } #item-info .ward-seg .btn-mini { margin-left: 0; }
+#item-info .ward-item { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; width: 100%; margin-top: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: #fff; text-align: left; font-size: 12.5px; }
+#item-info .ward-item img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; background: var(--bg); }
+#item-info .ward-item small { color: var(--sub); font-size: 11px; white-space: nowrap; }
+#item-info .ward-item.on { border-color: #111; box-shadow: inset 0 0 0 1px #111; }
+#item-info .ward-item:disabled { opacity: .45; } #item-info .acc-no { color: #c0392b; }
+.ward-modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 50; display: grid; place-items: center; }
+.ward-modal-box { background: #fff; border-radius: 12px; padding: 16px 18px; width: min(640px, 92vw); max-height: 80vh; overflow: auto; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.ward-modal-box .ii-head { display: flex; align-items: baseline; } .ward-modal-box .ii-head button { margin-left: auto; border: 0; background: none; font-size: 20px; color: #888; }
+.ward-quote { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; } .ward-quote th, .ward-quote td { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: right; } .ward-quote th:first-child, .ward-quote td:first-child { text-align: left; } .ward-quote tfoot td { font-weight: 700; }
+/* 아래 입력줄 — 붙박이장을 고른 동안은 붙박이장 예시만 */
+#prompt-bar .prompt-ex.ward-ex { display: none; } #prompt-bar.ward .prompt-ex.ward-ex { display: flex; } #prompt-bar.ward .prompt-ex:not(.ward-ex) { display: none; }
+#prompt-out .read span { display: inline-block; margin: 0 4px 4px 0; } #prompt-out ol { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; } #prompt-out .miss, #prompt-out .switched { margin: 4px 0 0; font-size: 12px; color: var(--sub); }
 #panel h1 { font-size: 21px; margin: 0 0 6px; } #panel h1 small { display: block; font-size: 12px; color: var(--mute); font-weight: 400; margin-top: 4px; }
 #panel h2 { font-size: 15px; font-weight: 600; margin: 22px 0 10px; display: flex; align-items: center; gap: 8px; }
 #panel h2 i { font-style: normal; width: 20px; height: 20px; border-radius: 50%; background: #111; color: #fff; font-size: 12px; display: grid; place-items: center; }
@@ -174,8 +208,7 @@ input { font: inherit; }
 
 .ai { margin: 14px -24px 0; padding: 12px 24px 6px; background: #f3f6ff; border-top: 1px solid #dfe6ff; border-bottom: 1px solid #dfe6ff; }
 /* 프롬프트 — 화면 아래 떠 있는 입력줄 (붙박이장 플래너와 같은 자리 · 모양). 평면도가 열려 있으면 그 오른쪽부터 */
-#prompt-bar { position: absolute; left: calc(min(440px, 46%) + 32px); right: 16px; bottom: 16px; max-width: 760px; margin: 0 auto; z-index: 6; display: flex; flex-direction: column; gap: 6px; }
-#plan-box[hidden] ~ #prompt-bar { left: 16px; }
+#prompt-bar { position: absolute; left: 16px; right: calc(16px + var(--pw)); bottom: 16px; max-width: 760px; margin: 0 auto; z-index: 6; display: flex; flex-direction: column; gap: 6px; }
 #prompt-bar .prompt-row { display: flex; gap: 6px; background: rgba(255,255,255,.95); border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.14); padding: 6px; }
 #prompt-bar input { flex: 1; border: 0; outline: 0; font-size: 14px; padding: 8px 10px; background: transparent; min-width: 0; }
 #prompt-bar .prompt-row button { border: 0; background: #111; color: #fff; border-radius: 8px; padding: 0 16px; font-size: 13px; white-space: nowrap; }
@@ -359,7 +392,7 @@ input { font: inherit; }
 .p-dining { pointer-events: none; }
 
 /* 보기 · 실사 렌더 (붙박이장 플래너와 같은 모양) */
-.mode-pop { position: absolute; right: 80px; top: 16px; width: 290px; background: #fff; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 14px 16px; z-index: 7; font-size: 13px; }
+.mode-pop { position: absolute; right: calc(80px + var(--pw)); top: 16px; width: 290px; background: #fff; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 14px 16px; z-index: 7; font-size: 13px; }
 .mode-pop .sun-title { font-weight: 700; } .mode-pop .sun-title small { color: var(--mute); font-weight: 400; margin-left: 6px; }
 .mode-pop button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin-top: 8px; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 9px 12px; text-align: left; }
 .mode-pop button small { color: var(--mute); font-size: 12px; }
@@ -372,7 +405,7 @@ input { font: inherit; }
 #samples { position: absolute; left: 16px; top: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; padding: 4px 10px; border-radius: 12px; z-index: 6; max-width: calc(100% - 120px); }
 
 /* 조명 · 후처리 패널 (붙박이장 플래너와 같은 모양) */
-#sun-panel, #post-panel { position: absolute; right: 80px; top: 16px; width: 310px; max-height: calc(100% - 32px); overflow: auto; background: #fff; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 14px 16px; z-index: 7; font-size: 13px; }
+#sun-panel, #post-panel { position: absolute; right: calc(80px + var(--pw)); top: 16px; width: 310px; max-height: calc(100% - 32px); overflow: auto; background: #fff; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 14px 16px; z-index: 7; font-size: 13px; }
 #sun-panel .sun-title, #post-panel .sun-title { font-weight: 700; } #sun-panel .sun-title small, #post-panel .sun-title small { color: var(--mute); font-weight: 400; margin-left: 6px; }
 #sun-panel label { display: grid; grid-template-columns: 52px 1fr 54px; align-items: center; gap: 8px; margin: 8px 0; }
 #post-panel label { display: grid; grid-template-columns: 74px 1fr 50px; align-items: center; gap: 8px; margin: 8px 0; }
@@ -464,12 +497,14 @@ input { font: inherit; }
 .hedit { position: absolute; inset: 0; z-index: 3; background: #eef0f3; border-radius: inherit; overflow: hidden; }
 .hedit[hidden] { display: none; }
 .hedit-cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-.hedit-bar { position: absolute; left: 12px; right: 84px; top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hedit-bar { position: absolute; left: 12px; right: calc(84px + var(--pw)); top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .hedit-bar button { flex: none; white-space: nowrap; padding: 6px 11px; border-radius: 8px; border: 1px solid #bbb; background: #fff; color: #222; font-size: 13px; cursor: pointer; }
 .hedit-bar button.on { background: #111; color: #fff; border-color: #111; }
 .hedit-bar .hedit-apply { margin-left: auto; background: #2f6bff; border-color: #2f6bff; color: #fff; font-weight: 600; }
-.hedit-info { position: absolute; left: 12px; top: 54px; right: 84px; font-size: 12px; color: #555; pointer-events: none; }
+.hedit-info { position: absolute; left: 12px; top: 54px; right: calc(84px + var(--pw)); font-size: 12px; color: #555; pointer-events: none; }
 .hedit-status { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); background: #111d; color: #fff; padding: 6px 12px; border-radius: 8px; font-size: 13px; pointer-events: none; max-width: 70%; }
 .hedit-status[hidden] { display: none; }
 .hedit-float.hedit-off { display: none !important; }
 #plan-box.editing > .plan-head small { visibility: hidden; }
+#look-pop .wall-cull-title { margin-top: 12px; }
+

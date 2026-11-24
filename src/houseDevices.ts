@@ -59,7 +59,8 @@ export function houseDevices(d: Design, onModel?: () => void): THREE.Group | nul
   const H = d.room.h, white = mat('#f3f3f0'), dark = mat('#26282b', 0.35), gray = mat('#c9cbcd', 0.5), glass = mat('#15181c', 0.15, 0.2);
   const g = new THREE.Group(); g.name = 'house-devices';
   const acs: THREE.Group[] = [];   // 모델 파일을 기다리는 에어컨 자리
-  const onWall = (o: THREE.Object3D, p: [number, number], n: [number, number], y: number) => { o.position.set(p[0] * S, y * S, p[1] * S); o.rotation.y = Math.atan2(n[0], n[1]); g.add(o); };
+  // wallAt = 붙은 벽 자리(엔진 m) — 화면에서 그 벽을 숨기면 같이 숨는다(scene)
+  const onWall = (o: THREE.Object3D, p: [number, number], n: [number, number], y: number) => { o.position.set(p[0] * S, y * S, p[1] * S); o.rotation.y = Math.atan2(n[0], n[1]); o.userData.wallAt = [(p[0] - n[0] * 60) * S, (p[1] - n[1] * 60) * S]; g.add(o); };
   for (const rm of hm.rooms) {
     // 천장형 시스템 에어컨 — 창문 앞 천장, 긴 쪽(x)이 창과 나란히 · 바람 나오는 쪽(+z)이 방 안(n)
     const a = houseAcAt(rm), ac = new THREE.Group(); ac.name = 'ac-ceiling'; ac.userData.label = `${rm.name} 천장형 시스템 에어컨`;

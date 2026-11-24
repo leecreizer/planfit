@@ -10,7 +10,9 @@ import { WebGPUFastSDFAO, type SdfGiQuality } from '../vendor/fast-sdf-ao/webgpu
 import { buildContactBVH } from '../vendor/fast-sdf-ao/contact-bvh.js';
 
 /** 넘기지 않는 메시 — 선 · 그늘막 · 유리 · 표기 · 지붕판 */
-const SKIP = /^(edge-lines|contact-shadow|lamp-glow|lamp-fixture|window-glass|prod-ao|space-ao|plan-marks|roof-shadow|house-out)$/;
+// 붙박이장 안 옷 · 소품(slot-props · prop-*)은 뺀다 — 옷 한 벌이 꼭짓점 2~4만이라 장 하나로 삼각형이 접촉 BVH 한도(텍스처 4096줄)를 넘어
+//   켜다가 오류로 멈추고 화면이 굳었다(사용자 2026-11-24 「지금 멈췄는데」 — Contact BVH triangle texture exceeds device limit 4096). 거리장 그늘에 영향이 거의 없다
+const SKIP = /^(edge-lines|contact-shadow|lamp-glow|lamp-fixture|window-glass|prod-ao|space-ao|plan-marks|roof-shadow|house-out|house-lowwall|slot-props|prop-[a-z-]+)$/;
 
 let gpu: WebGPUFastSDFAO | null = null, canvas: HTMLCanvasElement | null = null, raf = 0, seq = 0;
 const stat = { tris: 0, dims: [0, 0, 0], bakeMs: 0, prepMs: 0, frames: [] as number[], last: 0, quality: 'medium' as SdfGiQuality };
@@ -46,10 +48,10 @@ export function setSdfGiQuality(q: SdfGiQuality) { stat.quality = q; stat.frames
 (globalThis as unknown as { __sdfgi: unknown }).__sdfgi = { stats: sdfGiStats, setQuality: setSdfGiQuality };
 
 /** 켜기 — roots 의 보이는 불투명 메시로 장면을 만들고 굽는다. 끝나면 매 프레임 camera · target 을 따라 그린다 */
-export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null | undefined)[], camera: THREE.PerspectiveCamera, target: THREE.Vector3, sunDir: THREE.Vector3, quality: SdfGiQuality, onStatus?: (s: string) => void): Promise<void> {
+export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null | undefined)[], camera: THREE.PerspectiveCamera, target: THREE.Vector3, sunDir: THREE.Vector3, quality: SdfGiQuality, onStatus?: (s: string) => void): Promise<boolean> {
   hideSdfGi();
   const my = ++seq, t0 = performance.now();
-  if (!navigator.gpu) { onStatus?.('이 브라우저는 WebGPU 가 없어 SDF GI 를 쓸 수 없습니다'); return; }
+  if (!navigator.gpu) { onStatus?.('이 브라우저는 WebGPU 가 없어 SDF GI 를 쓸 수 없습니다'); return false; }
   onStatus?.('SDF GI — 장면을 모으고 거리장을 굽는 중…');
   // ---- 장면 → 꼭짓점 배열(Z 위)
   const pos: number[] = [], nor: number[] = [], col: number[] = [], rough: number[] = [], idx: number[] = [];
@@ -58,6 +60,9 @@ export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null
   for (const root of roots) root?.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh || SKIP.test(m.name) || !shown(m)) return;
+    // 아주 작은 것(8cm 미만 — 손잡이 · 소품)은 거리장 칸(8cm)보다 작아 그늘에 안 보이고 삼각형만 많다
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    if (m.geometry.boundingSphere!.radius * m.matrixWorld.getMaxScaleOnAxis() < 0.04) return;
     const mt = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
     if (!mt || mt.visible === false || mt.colorWrite === false || mt.transparent || (mt.opacity ?? 1) < 0.99) return;
     const g = m.geometry, pa = g.getAttribute('position'); if (!pa) return;
@@ -78,7 +83,7 @@ export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null
     }
     if (ia) for (let i = 0; i < ia.count; i++) idx.push(base + ia.getX(i)); else for (let i = 0; i < pa.count; i++) idx.push(base + i);
   });
-  if (idx.length < 3) { onStatus?.('SDF GI — 그릴 메시가 없습니다'); return; }
+  if (idx.length < 3) { onStatus?.('SDF GI — 그릴 메시가 없습니다'); return false; }
   const data = { positions: new Float32Array(pos), normals: new Float32Array(nor), colors: new Float32Array(col), roughness: new Float32Array(rough), indices: new Uint32Array(idx) };
   // ---- 거리장 범위 · 칸 — 집 둘레 30cm 여백, 칸은 8cm 이상 · 한 축 256 이하 · 모두 약 120만 칸 안
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -94,18 +99,27 @@ export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null
   cv.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:1;';
   host.append(cv);
   let g: WebGPUFastSDFAO;
-  try { g = await WebGPUFastSDFAO.create(cv); } catch (e) { cv.remove(); onStatus?.(`SDF GI 를 시작하지 못했습니다 — ${(e as Error).message}`); return; }
-  if (my !== seq) { cv.remove(); return; }
+  try { g = await WebGPUFastSDFAO.create(cv); } catch (e) { cv.remove(); onStatus?.(`SDF GI 를 시작하지 못했습니다 — ${(e as Error).message}`); return false; }
+  if (my !== seq) { cv.remove(); return true; }
   // ---- BVH(굽기용 전체 · 접촉용 격자) → GPU 굽기 → 장면 올리기
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3)); geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
   const mesh = new THREE.Mesh(geo);
-  const globalBvh = buildContactBVH([mesh], THREE, { gridSize: 0, range: 1e4 });
-  const contact = buildContactBVH([mesh], THREE, { gridSize: 'auto', range: contactRange + 0.0005 });
-  stat.prepMs = performance.now() - t0;
-  const { sdfTex, bakeMs } = await g.bakeSDF(globalBvh, { sdfMin, sdfSpan, sdfDims, clip: 1.5 });
-  globalBvh.dispose(); geo.dispose();
-  if (my !== seq) { sdfTex.destroy(); cv.remove(); return; }
+  let globalBvh: ReturnType<typeof buildContactBVH>, contact: ReturnType<typeof buildContactBVH>, sdfTex: GPUTexture, bakeMs: number;
+  try {
+    globalBvh = buildContactBVH([mesh], THREE, { gridSize: 0, range: 1e4 });
+    contact = buildContactBVH([mesh], THREE, { gridSize: 'auto', range: contactRange + 0.0005 });
+    stat.prepMs = performance.now() - t0;
+    ({ sdfTex, bakeMs } = await g.bakeSDF(globalBvh, { sdfMin, sdfSpan, sdfDims, clip: 1.5 }));
+    globalBvh.dispose();
+  } catch (e) {
+    // 장면이 너무 커서(삼각형 한도) 등 — 캔버스 · 장치를 놓고 알린다. 부른 쪽이 실시간으로 되돌린다
+    geo.dispose(); try { g.device.destroy(); } catch { /* 이미 놓음 */ } cv.remove();
+    onStatus?.(`SDF GI 를 켜지 못했습니다 — 삼각형 ${(idx.length / 3).toLocaleString()}개 · ${(e as Error).message}`);
+    return false;
+  }
+  geo.dispose();
+  if (my !== seq) { sdfTex.destroy(); cv.remove(); return true; }
   g.sunDir = toZ(sunDir.clone().normalize());
   g.loadScene({ ...data, sdfTex, sdfDims, sdfMin, sdfSpan, bvh: contact, contactRange, useGI: true });
   g.setQuality(quality);
@@ -122,6 +136,7 @@ export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null
     raf = requestAnimationFrame(frame);
   };
   raf = requestAnimationFrame(frame);
+  return true;
 }
 
 /** 해 방향이 바뀌었을 때 — 다시 비춘다(굽기는 그대로) */

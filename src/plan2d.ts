@@ -45,6 +45,10 @@ export class PlanView {
   onIslandRotate?: () => void;
   /** 공간(부엌 바닥 · 거실 · 벽 너머 방)을 눌렀다 뗌 — 그 공간 범위(도면 mm, x0 z0 x1 z1). 3D 카메라가 그 공간을 꽉 차게 잡는다 */
   onSpace?: (box: [number, number, number, number]) => void;
+  /** 집 모드 — 평면도에서 누른 방(방 id). 「현재 공간만」 보기가 이 방의 공간을 쓴다 */
+  onPickRoom?: (roomId: string) => void;
+  /** 고른 공간의 방들 — 평면도에서 테두리로 표시 */
+  spaceRooms: Set<string> | null = null;
   /** 아일랜드를 눌렀다 뗌 — 고르기 */
   onPickIsland?: () => void;
   islandPicked = false;
@@ -112,7 +116,7 @@ export class PlanView {
     this.svg.addEventListener('pointerdown', (e) => {
       const cl = (e.target as Element).classList;
       // 공간 도형 — 부엌 바닥 · 거실 · 벽 너머 방(이름 글자 포함)
-      const space = cl?.contains('p-floor') || cl?.contains('p-living') || cl?.contains('p-side') ? e.target as Element
+      const space = cl?.contains('p-floor') || cl?.contains('p-living') || cl?.contains('p-side') || cl?.contains('p-hroom') ? e.target as Element
         : cl?.contains('p-livingname') ? this.svg.querySelector('.p-living') : null;
       const bg = e.target === this.svg || !!space || cl?.contains('p-wall');
       if (e.button === 1 || e.button === 2 || (e.button === 0 && bg)) {
@@ -180,7 +184,7 @@ export class PlanView {
       const mid = [a[0] + f.dir[0] * (o.w / 2 + 300) - f.n[0] * (o.depth / 2 + 150), a[1] + f.dir[1] * (o.w / 2 + 300) - f.n[1] * (o.depth / 2 + 150)];
       const t = el('text', { x: mid[0], y: mid[1], class: 'p-sidelabel' }, svg); t.textContent = OPENING_INFO[o.kind].label;
     }
-    if (H) drawHouse(d, svg);
+    if (H) drawHouse(d, svg, this.spaceRooms);
     if (lvPts.length && !H) {
       el('polygon', { points: lvPts.map((p) => p.join(',')).join(' '), class: 'p-wall' }, svg);
       const f = wallFrame(r, d.openWall!), L = wallLength(r, d.openWall!);
@@ -607,6 +611,11 @@ export class PlanView {
         const had = !!(this.selected || this.picked || this.islandPicked || this.pickedWall != null || this.selectedMep);
         if (this.selectedMep) { this.selectedMep = null; this.onMepPick?.(null); }
         this.selected = null; this.picked = null; this.onSelect?.(null); this.onPickItem?.(null); this.draw();
+        // 집 모드 — 누른 방(부엌 바닥이면 부엌 방). 고른 것을 푸는 클릭이어도 방은 고른다
+        if (this.d?.house && p.space) {
+          const rid = p.space.getAttribute('data-room') ?? (p.space.classList.contains('p-floor') ? kitchenRoomOf(this.d.house)?.room.id : undefined);
+          if (rid) this.onPickRoom?.(rid);
+        }
         if (!had && p.space) {
           const xs: number[] = [], zs: number[] = [];
           if (p.space.tagName === 'rect') { const a = (k: string) => Number(p.space!.getAttribute(k)); xs.push(a('x'), a('x') + a('width')); zs.push(a('y'), a('y') + a('height')); }
@@ -662,13 +671,13 @@ function houseBox(d: Design): { x0: number; z0: number; x1: number; z1: number }
 const ROOM_FILL: Record<string, string> = { living: '#f4f1ea', bed: '#f3efe6', bath: '#e6eef2', kitchen: '#f4f1ea', utility: '#ececec', dress: '#f1ede4', balcony: '#eef0ea', entry: '#ece8e0', other: '#f2f1ee' };
 /** 집 모드 평면도 — 도면에서 가져온 집(벽 실제 두께 · 방 · 문 · 창 · 방 이름). 부엌(엔진)은 그 위에 그린다.
  *  사용자 2026-11-17 「가져온 도면 정보가 평면도에도 적용되어야해」 · 「새로운 도면을 가져오면 기존 도면은 삭제해」(예전 부엌 · 거실 T자 그림을 안 그림) */
-function drawHouse(d: Design, svg: SVGGElement) {
+function drawHouse(d: Design, svg: SVGGElement, picked: Set<string> | null = null) {
   const h = d.house!, at = d.houseAt!, E = (p: [number, number]) => [p[0] - at.x, p[1] - at.z];
   const g = el('g', { class: 'p-house' }, svg);
   const kr = kitchenRoomOf(h)?.room;
   for (const rm of h.rooms) {
     if (rm === kr) continue;
-    el('polygon', { points: rm.poly.map((p) => E(p).join(',')).join(' '), class: rm.blocked ? 'p-hblock' : 'p-hroom', style: `fill:${rm.blocked ? '#8d8f93' : ROOM_FILL[rm.kind] ?? '#f2f1ee'}` }, g);
+    el('polygon', { points: rm.poly.map((p) => E(p).join(',')).join(' '), class: rm.blocked ? 'p-hblock' : picked?.has(rm.id) ? 'p-hroom on' : 'p-hroom', 'data-room': rm.id, style: `fill:${rm.blocked ? '#8d8f93' : ROOM_FILL[rm.kind] ?? '#f2f1ee'}` }, g);
   }
   for (const w of h.walls) {
     const hz = Math.abs(w.a[1] - w.b[1]) < 1, a = E(w.a), b = E(w.b), k = hz ? 0 : 1, s = Math.sign(b[k] - a[k]) || 1;

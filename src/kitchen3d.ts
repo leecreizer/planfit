@@ -289,9 +289,10 @@ function bespokeFridge(kind: 'oneL' | 'oneR' | 'quad' | 'sbs', W: number, H: num
     const pw = w - sx - ex, pcx = cx + (sx - ex) / 2;
     // 문 측면은 검게(사용자 2026-11-06) — 문 몸통은 검정, 앞 컬러 패널은 앞면(+z)만 색이고 옆 테두리 8 도 검정
     add(box(pw, h, PT - PANEL, fridgeDark, pcx, cy, bodyD + (PT - PANEL) / 2));
-    const front: THREE.Mesh = box(pw, h, PANEL, panel, pcx, cy, bodyD + PT - PANEL / 2);
-    front.material = [fridgeDark, fridgeDark, fridgeDark, fridgeDark, panel, fridgeDark];
-    add(front);
+    // 앞 컬러 패널 — 검은 판(테두리) 7 + 앞면 컬러 1. 예전엔 한 상자에 면별 재질(목록)을 달았는데, 재질 목록인 물체는
+    //   공간 라이트맵을 받지 못해(scene kitchenReceivers) 냉장고 앞판만 빛이 따로 놀았다(사용자 2026-11-24 「라이트맵 적용 안 된 것들도 다 만들어봐」)
+    add(box(pw, h, PANEL - 1, fridgeDark, pcx, cy, bodyD + PT - PANEL + (PANEL - 1) / 2));
+    add(box(pw, h, 1, panel, pcx, cy, bodyD + PT - 0.5));
     if (grip === 'x0' || grip === 'x1') {
       const gx = grip === 'x0' ? x0 + gap / 2 + GW / 2 : x1 - gap / 2 - GW / 2;
       add(box(GW, h, PT - RE, fridgeDark, gx, cy, bodyD + (PT - RE) / 2));

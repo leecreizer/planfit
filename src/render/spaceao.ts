@@ -702,7 +702,7 @@ function collectOcc(room: THREE.Object3D, extra: THREE.Object3D[], skip: Set<THR
     if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
     if (m.geometry.boundingSphere!.radius * m.matrixWorld.getMaxScaleOnAxis() < 0.1) return;
     // 조명 기구(빛나는 원판·테두리)는 빛을 가리지 않는다 — 조명 바로 옆이라 그림자 광선이 늘 걸린다
-    if (m.name === 'contact-shadow' || m.name === SPACE_AO_NAME || m.name === PROD_AO_NAME || m.name === 'window-glass' || m.name === 'edge-lines' || m.name === 'lamp-fixture' || m.name === 'lamp-glow') return;
+    if (m.name === 'house-lowwall' || m.name === 'contact-shadow' || m.name === SPACE_AO_NAME || m.name === PROD_AO_NAME || m.name === 'window-glass' || m.name === 'edge-lines' || m.name === 'lamp-fixture' || m.name === 'lamp-glow') return;
     const mt = [m.material].flat()[0] as THREE.Material | undefined; if (mt?.transparent && (mt.opacity ?? 1) < 0.6) return;
     // 그리지 않는 판정 상자(창 · 문 고르기 — 재질만 숨김, 물체는 보임) — 창 구멍을 꽉 채워 창 하늘빛이 0 이 됐다(2026-11-17 실측: 라이트맵 평균 0.00)
     if ([m.material].flat().every((x) => x && (x.visible === false || x.colorWrite === false))) return;
