@@ -35,9 +35,12 @@ const cut = (ivs: Iv[], lo: number, hi: number): Iv[] => ivs.flatMap(([a, b]) =>
 
 /** 장 자리 — p0 = 장 왼쪽 끝(장 앞에서 볼 때) 벽 안쪽 면 위 점(집 mm), x = 장 가로 방향, n = 방 안쪽, w = 가로(mm) */
 export interface WardSpot { room: HouseRoom; p0: P2; x: P2; n: P2; w: number; /** 장이 붙은 벽(도면 벽 id) — 화면에서 그 벽을 숨기면 장도 같이 */ walls: string[];
+  /** 자리 이름(방 다각형의 몇 번째 변 · 변 위 시작 mm) — 사용자가 고른 자리를 저장할 때(Design.houseWard[방].spot) */ key: string;
+  /** 자리 양 끝(벽 안쪽 면 위 · 집 mm) — 「놓을 자리」 평면 그림 */ ends: [P2, P2];
   /** 자리 왼쪽 · 오른쪽 끝(장 앞에서 볼 때)이 벽 모서리인가 — 아니면(문 자리 · 트인 곳에서 끊김) 그쪽 옆면이 드러나 EP */ wallL: boolean; wallR: boolean }
 
-export function wardrobeSpot(d: Design, room: HouseRoom): WardSpot | null {
+/** 그 방에 장을 놓을 수 있는 자리 전부(넓은 순) — 「놓을 자리」에서 고른다(사용자 2026-11-26 「수납장 배치 위치 정하는 내용이없다」) */
+export function wardrobeSpotsOf(d: Design, room: HouseRoom): WardSpot[] {
   const h = d.house as HouseInfo, at = d.houseAt ?? { x: 0, z: 0 };
   const poly = room.poly;
   const near = (w: HouseWall, a: P2, u: P2, L: number) => {
@@ -73,7 +76,7 @@ export function wardrobeSpot(d: Design, room: HouseRoom): WardSpot | null {
   const spots: P2[] = [];
   for (const rm of d.houseMep?.rooms ?? []) for (const sp of [rm.thermo, rm.lan]) if (sp) { const p: P2 = [sp.p[0] + at.x, sp.p[1] + at.z]; if (inside(poly, p[0] - sp.n[0] * -150, p[1] - sp.n[1] * -150)) spots.push(p); }
 
-  let best: WardSpot | null = null;
+  const all: WardSpot[] = [];
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i], b = poly[(i + 1) % poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (L < MIN_W) continue;
@@ -119,14 +122,20 @@ export function wardrobeSpot(d: Design, room: HouseRoom): WardSpot | null {
     if (span - face - DEPTH < AISLE) continue;
     for (const [lo, hi] of free) {
       const w = Math.floor(hi - lo);
-      if (w < MIN_W || (best && w <= best.w)) continue;
+      if (w < MIN_W) continue;
       // 장 가로 방향 — 앞에서 보면 왼쪽 → 오른쪽. 장 로컬 +z = n 이면 로컬 +x = (n.z, -n.x)
       const x: P2 = [n[1], -n[0]], fwd = x[0] * u[0] + x[1] * u[1] > 0, s0 = fwd ? lo : hi;
       const eA = endIn(a), eB = endIn(b), loWall = eA > 0 && Math.abs(lo - eA) < 2, hiWall = eB > 0 && Math.abs(hi - (L - eB)) < 2;
-      best = { room, p0: [a[0] + u[0] * s0 + n[0] * face, a[1] + u[1] * s0 + n[1] * face], x, n, w, walls: onEdge.map((o) => o.w.id), wallL: fwd ? loWall : hiWall, wallR: fwd ? hiWall : loWall };
+      const pt = (sv: number): P2 => [a[0] + u[0] * sv + n[0] * face, a[1] + u[1] * sv + n[1] * face];
+      all.push({ room, p0: pt(s0), x, n, w, walls: onEdge.map((o) => o.w.id), wallL: fwd ? loWall : hiWall, wallR: fwd ? hiWall : loWall, key: `${i}:${Math.round(lo)}`, ends: [pt(lo), pt(hi)] });
     }
   }
-  return best;
+  return all.sort((p, q) => q.w - p.w);
+}
+/** 그 방의 장 자리 — 사용자가 고른 자리(저장된 이름이 지금도 있으면), 아니면 가장 넓은 자리(창 · 문 · 패널을 피한 가장 긴 벽) */
+export function wardrobeSpot(d: Design, room: HouseRoom): WardSpot | null {
+  const all = wardrobeSpotsOf(d, room), want = d.houseWard?.[room.id]?.spot;
+  return (want ? all.find((x) => x.key === want) : undefined) ?? all[0] ?? null;
 }
 
 let planner: Promise<Planner> | null = null;
@@ -160,12 +169,20 @@ export function wardDesignOf(d: Design, pl: Planner, sp: WardSpot): { des: WardD
   return { des, layout, space, offset };
 }
 
-/** 붙박이장을 놓는 방과 자리 — 지금은 안방 하나 */
+/** 붙박이장을 놓는 방과 자리 — 침실 · 드레스룸마다(사용자 2026-11-24 「각 방마다 수납플래너를 적용」, 안방으로 먼저 본 뒤 2026-11-25 모든 방으로). 놓을 벽이 없는 방은 뺀다 */
 export function wardSpots(d: Design): WardSpot[] {
   if (!d.house || !d.houseAt) return [];
-  const room = masterBedroom(d.house as HouseInfo);
-  const sp = room && wardrobeSpot(d, room);
-  return sp ? [sp] : [];
+  const h = d.house as HouseInfo;
+  return h.rooms.filter((r) => !r.blocked && (r.kind === 'bed' || r.kind === 'dress')).map((r) => wardrobeSpot(d, r)).filter((x): x is WardSpot => !!x);
+}
+/** 방 이름표 — 가장 넓은 침실은 「안방」(이름이 따로 없을 때), 같은 이름이 여럿이면 넓은 순으로 번호(침실 2 · 침실 3) */
+export function roomLabel(d: Design, room: HouseRoom): string {
+  const h = d.house as HouseInfo, master = masterBedroom(h);
+  if (room === master && !/안방/.test(room.name)) return '안방';
+  const name = room.name || (room.kind === 'dress' ? '드레스룸' : '침실');
+  const area = (r: HouseRoom) => Math.abs(r.poly.reduce((s2, p, i) => { const q = r.poly[(i + 1) % r.poly.length]; return s2 + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  const same = h.rooms.filter((r) => !r.blocked && r !== master && (r.name || (r.kind === 'dress' ? '드레스룸' : '침실')) === name).sort((a, b) => area(b) - area(a));
+  return same.length > 1 ? `${name} ${same.indexOf(room) + (room.kind === 'bed' && master ? 2 : 1)}` : name;
 }
 
 /* 지은 장은 방을 다시 지어도 그대로 다시 쓴다(같은 방 · 같은 설계). 붙박이장 코드는 번들 형상 · 재질을 캐시에서 복제해 같이 쓰므로
@@ -175,7 +192,15 @@ const built = new Map<string, Promise<THREE.Object3D | null>>();
 const builtOf = new WeakMap<THREE.Object3D, Built>();
 /** 붙박이장 문 열기 — t 0(닫힘) ~ 1(열림). obj = 방 붙박이장 묶음(wardrobe-방id) */
 export function setWardrobeOpen(obj: THREE.Object3D, t: number) {
-  for (const c of obj.children) { const b = builtOf.get(c); if (b) setDoorOpen(b, t); }
+  for (const c of obj.children) {
+    const b = builtOf.get(c);
+    if (!b) continue;
+    setDoorOpen(b, t);
+    // 장 안 옷 · 소품 — 소품 든 칸이 모두 도어로 가려지는 장(propsCovered)은 문이 닫혀 있는 동안 안 그린다(붙박이장 플래너 cullWardProps 와 같음).
+    //   장 하나에 옷만 삼각형 90만 개라 방마다 붙박이장을 놓으면 닫힌 문 뒤를 그리느라 무거워진다
+    const show = t > 0.01 || !b.propsCovered;
+    b.root.traverse((o) => { if (o.name === 'slot-props' || /^prop-/.test(o.name)) o.visible = show; });
+  }
 }
 /** 방 붙박이장 묶음(wardrobe-방id)의 지은 장 — 칸 자리 · 도어 · 칸마다 놓을 수 있는 액세서리(메뉴) */
 export function wardBuilt(obj: THREE.Object3D | null | undefined): Built | undefined {
@@ -209,7 +234,7 @@ export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | n
   const at = d.houseAt;
   const g = new THREE.Group(); g.name = 'house-wardrobes';
   for (const sp of sps) {
-    const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.houseWall = sp.walls; w.userData.label = `${sp.room.name || '안방'} 붙박이장`;
+    const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.houseWall = sp.walls; w.userData.label = `${roomLabel(d, sp.room)} 붙박이장`;
     w.rotation.y = Math.atan2(sp.n[0], sp.n[1]);
     g.add(w);
     void plannerOf().then((pl) => {
@@ -221,6 +246,7 @@ export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | n
     }).then((root) => {
       if (!root || !g.parent) return;   // 그사이 방을 다시 지어 이 묶음이 빠졌으면 그만(새 묶음이 같은 장을 가져간다)
       w.add(root);
+      setWardrobeOpen(w, 0);   // 닫힌 채로 — 소품 숨김 포함(열려 있으면 부르는 쪽 paintDoors 가 다시 연다)
       onReady?.();
     });
   }

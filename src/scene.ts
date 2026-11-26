@@ -49,7 +49,7 @@ function softShadow(s: THREE.LightShadow) {
 }
 import { COUNTER_TOP } from './kitchen3d';
 import { bakeSpaceAO, cancelSpaceAO, clearSpaceAO, provisionalSpaceAO, setKitchenLM, spaceAOTexture, spaceStagesLeft, SPACE_FLAG, type LightIn, type SpaceAvg } from './render/spaceao';
-import { houseInsideBoxes, nearestSeg, type WallSeg } from './houseScene';
+import { houseInsideBoxes, houseMerged, mergedViewOf, nearestSeg, syncMerged, type WallSeg } from './houseScene';
 import { houseLamps } from './houseLights';
 import { disposeTree, isShared, shared } from './dispose';
 type GPT = typeof import('./render/gpupt');
@@ -97,6 +97,8 @@ const WINDOW_NITS = 1, DOWNLIGHT_CD = 6, MAIN_CD = 8;
 const RASTER_ENV = 0.85;
 /** 시험용 — ?dprx=N 이면 그리는 해상도를 N 배(느린 그래픽 카드 흉내, 해상도 자동 조절 시험) */
 const DPR_TEST = Math.max(1, Number(new URLSearchParams(location.search).get('dprx')) || 1);
+/** 시험용 — ?reflall 이면 반사에 장면 전체를 넣는다(반사 범위를 줄이기 전 모습 · 성능과 비교) */
+const REFL_ALL = new URLSearchParams(location.search).has('reflall');
 /** 해 기본 방위 — 창 바깥 쪽 자동 방위에서 돌린 각(도). 사용자 PC 설정(방위 175 · 그 방 자동 −17 → 192 = −168, 2026-11-11) */
 export const SUN_TURN = -168;
 /** 끈 실사 엔진을 놓기까지(ms) — 그 안에 다시 켜면 셰이더 준비 없이 바로 이어진다 */
@@ -171,6 +173,12 @@ function toNodeMat(src: THREE.MeshStandardMaterial): MeshPhysicalNodeMaterial {
   for (const k of NODE_KEYS) if (a[k] !== undefined && k in c) c[k] = a[k];
   return c as unknown as MeshPhysicalNodeMaterial;
 }
+/** 투과 재질이 있나 — 반사를 그릴 때마다 장면을 다 훑으므로 배열을 새로 만들지 않는다 */
+const hasTransmission = (m: THREE.Mesh) => {
+  const mt = m.material as THREE.MeshPhysicalMaterial | THREE.MeshPhysicalMaterial[];
+  if (Array.isArray(mt)) { for (const x of mt) if ((x?.transmission ?? 0) > 0) return true; return false; }
+  return (mt?.transmission ?? 0) > 0;
+};
 const isShown = (o: THREE.Object3D | null) => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
 const shown = (hits: THREE.Intersection[]) => hits.find((h) => isShown(h.object));
 
@@ -424,6 +432,8 @@ export class Stage {
   setWallView(p: Partial<Stage['wallView']>) { this.wallView = { ...this.wallView, ...p }; this.wake = Math.max(this.wake, 2); this.invalidate(true); }
   /** 집의 공간 목록(공간 선택) */
   houseSpaces(): { id: string; name: string; kind: string; polys: [number, number][][]; kitchen: boolean }[] { return (this.room?.group.getObjectByName('house')?.userData.spaces ?? []) as never; }
+  /** 집의 방 목록 — 「현재 공간만」(방 하나) · 카메라 맞춤(main = 방 안 가장 큰 네모) */
+  houseRooms(): { id: string; name: string; kind: string; poly: [number, number][]; main: [number, number, number, number] | null; kitchen: boolean }[] { return (this.room?.group.getObjectByName('house')?.userData.rooms ?? []) as never; }
   /** 반투명 벽 — 재질 사본(투명)으로 바꿔 끼우고, 풀면 원래 재질로. 라이트맵 사본을 다시 달았으면 그 재질로 다시 만든다 */
   private seeMats = new WeakMap<THREE.Material, THREE.Material>();
   private setSeeThrough(m: THREE.Mesh, on: boolean) {
@@ -648,6 +658,7 @@ export class Stage {
     this.quality = q;
     this.baseDpr = Math.min(devicePixelRatio, t.dpr) * DPR_TEST;
     this.resScale = 1; this.resMotion = 1; this.resCeil = 1; this.resDts.length = 0; this.resGood = 0; this.resStuck = 0; this.resHoldAt = -1e9;
+    this.reflShed = false; this.reflHoldUntil = 0;
     this.renderer.setPixelRatio(this.baseDpr);
     this.resize();
     if (post) this.setPost(t.post);
@@ -705,10 +716,15 @@ export class Stage {
   private resStuck = 0;
   private resSkip = 0;
   private resHoldAt = -1e9;
+  /** 반사를 덜어 낸 상태 — 움직이는 동안 바닥 · 상판 반사를 네 장에 한 번만 다시 그린다. 반사는 장면을 한 번 더 그리는 일이라 그리기 호출의 절반 가까이를 쓴다
+   *  (2026-11-25 실측: 고품질 집 전체 753 호출 중 약 340). 해상도를 낮춰도 줄지 않는 CPU 비용이라, 느리면 해상도보다 먼저 덜어 낸다. 멈추면 매 장 다시 그린다 */
+  private reflShed = false;
+  private reflOnAt = -1e9;
+  private reflHoldUntil = 0;
   static readonly RES_MIN = 0.5;
   static readonly RES_FRAME = 1000 / 60;
   /** 해상도 조절 상태(성능 메뉴 · 시험용) */
-  resInfo() { return { scale: this.resScale, motion: this.resMotion, ceil: this.resCeil, base: this.baseDpr }; }
+  resInfo() { return { scale: this.resScale, motion: this.resMotion, ceil: this.resCeil, base: this.baseDpr, shed: this.reflShed }; }
   private setResScale(s: number) {
     s = Math.max(Stage.RES_MIN, Math.min(1, s));
     if (Math.abs(s - this.resScale) < 0.02) return;
@@ -732,6 +748,8 @@ export class Stage {
     if (now - this.resCeilAt > 60000) this.resCeil = 1;
     if (avg > T * 1.05) {
       this.resGood = 0;
+      // 먼저 반사부터 — 다시 켜자마자(3초 안) 느려졌으면 1분 동안 다시 켜지 않는다(켰다 껐다 출렁이지 않게)
+      if (!this.reflShed && (this.floorRefl || this.counterRefl)) { this.reflShed = true; if (now - this.reflOnAt < 3000) this.reflHoldUntil = now + 60000; return; }
       if (now - this.resHoldAt < 15000) return;
       if (this.resMotion <= Stage.RES_MIN + 0.01) {
         if (++this.resStuck >= 3) { this.resStuck = 0; this.resMotion = 1; this.resHoldAt = now; }
@@ -745,6 +763,8 @@ export class Stage {
       if (avg < T * 1.02) {
         this.resGood += 12;
         if (this.resGood >= 180 && this.resMotion < this.resCeil - 0.01) { this.resMotion = Math.min(this.resCeil, this.resMotion * 1.08); this.resRaisedAt = now; this.resGood = 0; }
+        // 해상도가 다 돌아온 뒤에도 3초 여유면 반사를 다시 번갈아
+        else if (this.resGood >= 180 && this.reflShed && this.resMotion >= 0.99 && now > this.reflHoldUntil) { this.reflShed = false; this.reflOnAt = now; this.resGood = 0; }
       } else this.resGood = 0;
     }
     this.setResScale(this.resMotion);
@@ -967,6 +987,51 @@ export class Stage {
   /** 라이트맵 전(또는 공간 라이트맵 끔) 바닥 — 원래 재질 → 반사를 얹은 노드 재질 사본 */
   private floorNode = new Map<THREE.Material, MeshPhysicalNodeMaterial>();
   private floorOrig(m: THREE.Material) { for (const [o, c] of this.floorNode) if (c === m) return o; return undefined; }
+  /* ───────── 반사 범위 — 반사는 장면을 한 번 더 그린다(집 전체에서 고품질 그리기 호출의 절반 — 2026-11-25 실측: 반사를 끄면 814 → 397).
+   *  반사에 비칠 수 없거나 비쳐도 안 보이는 물체는 반사를 그리는 동안 숨긴다(사용자 2026-11-26 「남은 작업 진행해」 — 저사양 60프레임):
+   *   · 상판 반사 — 부엌 공간(벽 없이 이어진 방들) 것만. 벽 너머 방은 상판에 비칠 수 없다
+   *   · 바닥 반사 — 줄이지 않는다. 약한 반사(0.02)라도 다른 방 물체를 빼면 그 자리의 밝은 배경이 흐린 반사에 섞여 바닥이 뿌옇게 됐다(2026-11-26 사용자 지적으로 되돌림)
+   *  문 · 창 · 벽 윗면 · 바깥 면처럼 공간에 걸친 것, 어느 공간인지 모르는 것은 늘 그린다. 시험용 ?reflall 이면 전부 ───────── */
+  private unitSpace = new WeakMap<THREE.Object3D, string>();
+  private houseSpaceList() { return (this.room?.group.getObjectByName('house')?.userData.spaces ?? []) as { id: string; rooms: string[]; polys: [number, number][][]; kitchen: boolean }[]; }
+  /** 부엌이 든 공간 */
+  private kitchenSpace(): string | null { return this.houseSpaceList().find((s) => s.kitchen)?.id ?? null; }
+  /** keep 공간 밖의 물체(반사를 그리는 동안 숨길 것) */
+  private reflOutside(keep: string | null): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [];
+    if (!keep || !this.room || REFL_ALL) return out;
+    const spaces = this.houseSpaceList();
+    if (!spaces.length) return out;
+    const ofRoom = (rid?: string) => (rid ? spaces.find((s) => s.rooms.includes(rid))?.id : undefined) ?? '';
+    const box = new THREE.Box3(), c = new THREE.Vector3();
+    const at = (o: THREE.Object3D) => { box.setFromObject(o); if (box.isEmpty()) return ''; box.getCenter(c); return spaces.find((s) => s.polys.some((pl) => inPoly(pl, c.x, c.z)))?.id ?? ''; };
+    const idOf = (o: THREE.Object3D, how: () => string) => { let v = this.unitSpace.get(o); if (v === undefined) this.unitSpace.set(o, v = how()); return v; };
+    const g = this.room.group;
+    // 방에 딸린 면(바닥 · 천장 · 합친 벽 면 · 합치지 않은 벽 조각) — 그 방의 공간
+    for (const o of g.getObjectByName('house')?.children ?? []) {
+      if (!o.visible || !o.layers.test(this.camera.layers)) continue;
+      const rid = (o.userData.houseRoom ?? o.userData.mergedRoom) as string | undefined;
+      if (!rid) continue;
+      const sid = idOf(o, () => ofRoom(rid));
+      if (sid && sid !== keep) out.push(o);
+    }
+    // 설비 · 조명 기구 — 놓인 자리의 공간
+    for (const gname of ['house-devices', 'house-lamps']) for (const o of g.getObjectByName(gname)?.children ?? []) {
+      if (!o.visible) continue;
+      const sid = idOf(o, () => at(o));
+      if (sid && sid !== keep) out.push(o);
+    }
+    // 방 붙박이장 — 그 방의 공간
+    for (const o of g.getObjectByName('house-wardrobes')?.children ?? []) {
+      if (!o.visible) continue;
+      const sid = idOf(o, () => ofRoom(o.userData.wardRoom as string | undefined));
+      if (sid && sid !== keep) out.push(o);
+    }
+    // 부엌 장 — 부엌 공간
+    const ks = this.kitchenSpace();
+    if (this.kitchen?.visible && ks && ks !== keep) out.push(this.kitchen);
+    return out;
+  }
   private floors() {
     const out: THREE.Mesh[] = [];
     // 집 모드 바닥(house-floor)도 — 예전엔 부엌 엔진 바닥(floor)만이라 집 모드에서는 바닥 반사 설정이 아무 데도 안 먹었다(사용자 2026-11-24 「공간마다 환경 맵과 반사를 확인해」)
@@ -1022,13 +1087,13 @@ export class Stage {
     base.updateBefore = (frame) => {
       if (frame.camera !== this.camera || last === frame.frameId) return;
       // 움직이는 동안은 바닥 · 상판 반사를 번갈아 한 장에 하나만 다시 그린다(반사마다 방을 한 번 더 그린다 — 60프레임 목표, 2026-11-11). 멈추면 매 장
-      if (this.moving && (this.renders & 1) === 0) return;
+      //   느린 기기(반사를 덜어 낸 상태 — resSample)는 네 장에 한 번만(더 드물게 하면 창이 비친 밝은 자리가 카메라를 뒤늦게 따라오는 것이 보인다)
+      if (this.moving && (this.reflShed ? this.renders % 4 !== 0 : (this.renders & 1) === 0)) return;
       last = frame.frameId;
       const hide: THREE.Object3D[] = this.floors();
-      this.scene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh && o.visible && ([m.material].flat() as THREE.MeshPhysicalMaterial[]).some((x) => (x?.transmission ?? 0) > 0)) hide.push(o);
-      });
+      this.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.visible && hasTransmission(o as THREE.Mesh)) hide.push(o); });
+      // 바닥 반사는 범위를 줄이지 않는다 — 다른 방의 벽 · 가구를 빼면 그 자리에 밝은 하늘 배경이 비치고, 반사를 흐리게 쓰면(흐림 1) 그 밝기가 바닥 전체에
+      //   뿌옇게 퍼졌다(사용자 2026-11-26 「바닥 반사가 부자연 스러워졌어」 — 세기 0.02 에서도 뚜렷). 상판 반사만 줄인다(아래)
       const was = hide.map((o) => o.visible);
       for (const o of hide) o.visible = false;
       try { orig(frame); } finally { hide.forEach((o, i) => { o.visible = was[i]; }); }
@@ -1118,13 +1183,11 @@ export class Stage {
     let last = -1;
     base.updateBefore = (frame) => {
       if (frame.camera !== this.camera || last === frame.frameId) return;
-      if (this.moving && (this.renders & 1) === 1) return;   // 바닥 반사와 번갈아(위 floorReflNode)
+      if (this.moving && (this.reflShed ? this.renders % 4 !== 2 : (this.renders & 1) === 1)) return;   // 바닥 반사와 번갈아(위 floorReflNode)
       last = frame.frameId;
       const hide: THREE.Object3D[] = this.counters();
-      this.scene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh && o.visible && ([m.material].flat() as THREE.MeshPhysicalMaterial[]).some((x) => (x?.transmission ?? 0) > 0)) hide.push(o);
-      });
+      this.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.visible && hasTransmission(o as THREE.Mesh)) hide.push(o); });
+      hide.push(...this.reflOutside(this.kitchenSpace()));   // 상판에는 부엌 공간(벽 없이 이어진 방들) 것만 비친다
       const was = hide.map((o) => o.visible);
       for (const o of hide) o.visible = false;
       try { orig(frame); } finally { hide.forEach((o, i) => { o.visible = was[i]; }); }
@@ -1140,22 +1203,72 @@ export class Stage {
   private envRT: THREE.RenderTarget | null = null;
   private envDirty = true;
   private envAt = 0;
+  /** 환경맵 찍기는 한 프레임에 큐브 한 면씩 — 예전엔 한 번에(부엌 12면 + 걸러내기 2번, 공간마다 6면 + 1번) 찍어 굽기가 끝날 때마다 0.12 ~ 0.24초,
+   *  이어서 공간마다 0.04 ~ 0.2초씩 화면이 멈췄다(2026-11-26 실측 — 사용자 「저사양에서의 최대성능 60프레임」). 찍는 동안 화면은 앞서 쓰던 환경맵 그대로.
+   *  id = 공간(null 이면 부엌 = 장면 환경맵), face 0 ~ 5 = 큐브 면 · 6 = 걸러내기(PMREM) */
+  private envJob: { id: string | null; pos: THREE.Vector3; pass: number; passes: number; face: number; ms: number } | null = null;
+  /** 부엌 환경맵 첫 번째 찍기 결과 — 두 번째 찍기가 읽는다(화면이 쓰는 환경맵은 다 찍은 뒤에 바꾼다) */
+  private envTmp: THREE.RenderTarget | null = null;
+  /** 부엌(장면) 환경맵을 찍은 자리 — 빛 탐침의 기준. 예전엔 큐브 카메라 자리를 읽어, 공간 환경맵을 찍은 뒤엔 마지막 공간 자리가 기준이 됐다 */
+  private envPos = new THREE.Vector3();
   private updateEnv() {
     if (this.mode !== 'raster' || !this.raster.ready || !this.design) return;
     this.envDirty = false; this.envAt = performance.now();
-    const sel = this.selBox; if (sel) sel.visible = false;
     const d = this.design;
-    this.envCam.position.set(d.room.w * S / 2, 1.3, d.room.d * S / 2);
+    this.envPos.set(d.room.w * S / 2, 1.3, d.room.d * S / 2);
     // 매번 처음부터 두 번만 — 이전 환경맵 위에 계속 찍으면 하얀 닫힌 방에서 빛이 끝없이 불어난다(붙박이장 실측)
-    this.scene.environment = null;
-    for (let k = 0; k < 2; k++) {
-      this.envCam.update(this.renderer as THREE.WebGLRenderer, this.scene);
-      this.envRT = this.raster.pmremFromCubemap(this.envCube.texture, this.envRT);
-      this.scene.environment = this.envRT.texture;
+    this.envJob = { id: null, pos: this.envPos.clone(), pass: 0, passes: 2, face: 0, ms: 0 };
+    this.spaceEnvTodo = [];   // 공간 것은 부엌 것이 끝난 뒤 다시 채운다(envDone)
+    // 처음(아직 쓸 환경맵이 없다)은 한 번에 다 찍는다 — 나눠 찍으면 그동안 환경광이 없어 방이 까맣게 보인다(가려진 탭처럼 프레임이 드문 때는 오래)
+    if (!this.envRT) while (this.envJob?.id === null) this.envStep();
+  }
+  /** 큐브 한 면 그리기 — three CubeCamera.update 의 한 면 */
+  private envFace(i: number) {
+    const cam = this.envCam as unknown as { coordinateSystem: unknown; updateCoordinateSystem(): void; activeMipmapLevel: number; children: THREE.Object3D[]; updateMatrixWorld(force?: boolean): void };
+    const r = this.renderer as unknown as { coordinateSystem: unknown; reversedDepthBuffer?: boolean; autoClear: boolean; xr: { enabled: boolean }; getRenderTarget(): unknown; getActiveCubeFace(): number; getActiveMipmapLevel(): number;
+      setRenderTarget(t: unknown, face?: number, mip?: number): void; clearDepth(): void; render(s: THREE.Scene, c: THREE.Camera): void };
+    cam.updateMatrixWorld(true);
+    if (cam.coordinateSystem !== r.coordinateSystem) { cam.coordinateSystem = r.coordinateSystem; cam.updateCoordinateSystem(); }
+    const rt0 = r.getRenderTarget(), f0 = r.getActiveCubeFace(), m0 = r.getActiveMipmapLevel(), xr = r.xr.enabled;
+    r.xr.enabled = false;
+    try {
+      r.setRenderTarget(this.envCube, i, cam.activeMipmapLevel);
+      if (r.reversedDepthBuffer && r.autoClear === false) r.clearDepth();
+      r.render(this.scene, cam.children[i] as THREE.Camera);
+    } finally { r.setRenderTarget(rt0, f0, m0); r.xr.enabled = xr; }
+  }
+  /** 찍기 한 걸음 — 큐브 한 면, 여섯 면 뒤엔 걸러내기 */
+  private envStep() {
+    const j = this.envJob!, t0 = performance.now();
+    if (j.face < 6) {
+      const sel = this.selBox, selWas = sel?.visible ?? false; if (sel) sel.visible = false;
+      const envWas = this.scene.environment;
+      // 부엌 것 — 첫 번째는 환경맵 없이, 두 번째는 첫 번째 결과로(빛이 한 번 더 돈다). 공간 것은 지금 장면 환경맵 그대로
+      if (j.id === null) this.scene.environment = j.pass === 0 ? null : this.envTmp!.texture;
+      this.envCam.position.copy(j.pos);
+      try { this.envFace(j.face); } finally { this.scene.environment = envWas; if (sel) sel.visible = selWas; }
+      j.face++;
+    } else {
+      this.envCube.texture.needsPMREMUpdate = true;
+      if (j.id === null) {
+        if (j.pass + 1 < j.passes) { this.envTmp = this.raster.pmremFromCubemap(this.envCube.texture, this.envTmp); j.pass++; j.face = 0; }
+        else { this.envRT = this.raster.pmremFromCubemap(this.envCube.texture, this.envRT); this.envJob = null; this.envDone(); }
+      } else {
+        this.spaceEnv.set(j.id, this.raster.pmremFromCubemap(this.envCube.texture, this.spaceEnv.get(j.id) ?? null));
+        this.envJob = null;
+        this.spaceEnvMs += j.ms + performance.now() - t0;
+        if (!this.spaceEnvTodo.length) { console.info(`[공간 환경맵] ${this.spaceEnv.size}곳 · 찍기 ${Math.round(this.spaceEnvMs)}ms`); this.spaceEnvMs = 0; this.applySpaceEnv(); }
+      }
     }
+    j.ms += performance.now() - t0;
+    this.envAt = performance.now();
+    this.invalidate();
+  }
+  /** 부엌 환경맵을 다 찍었다 — 화면에 걸고, 공간마다 찍을 목록을 채운다 */
+  private envDone() {
+    this.scene.environment = this.envRT!.texture;
     this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV;
     this.lmEnvSync();
-    if (sel) sel.visible = true;
     // 공간마다 환경맵 — 부엌 아닌 공간을 한 프레임에 하나씩 찍는다(아래 captureSpaceEnv)
     this.spaceEnvTodo = [];
     const sps = this.houseSpaces();
@@ -1185,17 +1298,7 @@ export class Stage {
   private spaceMatList = new Set<THREE.MeshStandardMaterial>();
   private captureSpaceEnv() {
     const t = this.spaceEnvTodo.shift();
-    if (!t) return;
-    const t0 = performance.now();
-    const sel = this.selBox; if (sel) sel.visible = false;
-    this.envCam.position.copy(t.p);
-    this.envCam.update(this.renderer as THREE.WebGLRenderer, this.scene);
-    this.spaceEnv.set(t.id, this.raster.pmremFromCubemap(this.envCube.texture, this.spaceEnv.get(t.id) ?? null));
-    if (sel) sel.visible = true;
-    this.envAt = performance.now();
-    this.spaceEnvMs += this.envAt - t0;
-    if (!this.spaceEnvTodo.length) { console.info(`[공간 환경맵] ${this.spaceEnv.size}곳 · 찍기 ${Math.round(this.spaceEnvMs)}ms`); this.spaceEnvMs = 0; this.applySpaceEnv(); }
-    this.invalidate(true);
+    if (t) this.envJob = { id: t.id, pos: t.p, pass: 0, passes: 1, face: 0, ms: 0 };
   }
   /** 광택 · 금속 물체에 그 공간 환경맵 사본을 단다(부엌 공간 · 라이트맵 면 · 바닥 · 벽 · 천장은 원래 재질) */
   applySpaceEnv() {
@@ -1564,6 +1667,7 @@ export class Stage {
     const N = 48, dirs: THREE.Vector3[] = [];
     for (let i = 0; i < N; i++) { const y = 1 - (2 * (i + 0.5)) / N, r = Math.sqrt(1 - y * y), a = i * 2.399963; dirs.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r)); }
     const rc = new THREE.Raycaster(); rc.far = 30;
+    rc.layers.enableAll();   // 화면에서만 숨긴 면(숨김 층 — 카메라 쪽 벽 · 위에서 본 천장 · 합친 사본이 대신 그리는 벽 조각)도 구운 빛은 그대로다
     const irr = (p: THREE.Vector3) => {
       let s = 0;
       for (const d of dirs) { rc.set(p, d); const h = rc.intersectObjects(shell, false)[0]; if (h?.uv1) s += lmv(h.uv1.x, h.uv1.y); }
@@ -1578,7 +1682,7 @@ export class Stage {
     this.clearSpaceEnv();   // 공간 환경맵 사본이 아니라 원래 재질로 잰다(끝나면 다시 단다)
     for (const r of roots) r.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (!m.isMesh || Array.isArray(m.material) || !shown(m) || m.userData.unlitLm || /^(roof-shadow|edge-lines|house-cap|house-out|house-solid|house-base|house-lowwall)$/.test(m.name)) return;   // 문을 연 장(unlitLm)은 빼고 — 닫으면 라이트맵으로 돌아간다
+      if (!m.isMesh || Array.isArray(m.material) || !shown(m) || m.userData.unlitLm || /^(roof-shadow|edge-lines|house-cap|house-out|house-solid|house-base|house-lowwall|house-merged)$/.test(m.name)) return;   // 문을 연 장(unlitLm)은 빼고 — 닫으면 라이트맵으로 돌아간다
       const mt = ((m.userData.probeOrig as THREE.Material | undefined) ?? m.material) as THREE.MeshStandardMaterial & { transmission?: number; isMeshStandardMaterial?: boolean };
       if (!mt.isMeshStandardMaterial || mt.lightMap || (mt.transmission ?? 0) > 0 || (mt.transparent && mt.opacity < 0.5)) return;
       if (mt.emissiveIntensity > 0 && mt.emissive && mt.emissive.getHex() !== 0) return;   // 조명 기구의 빛나는 면
@@ -1603,7 +1707,7 @@ export class Stage {
     const cells = new Map<string, number>();
     let e0 = 0, tick = performance.now();
     const step = async () => { if (performance.now() - tick > 12) { await new Promise((r) => requestAnimationFrame(() => r(0))); tick = performance.now(); } return my === this.probeSeq && cur.tex === spaceAOTexture().tex; };
-    e0 = Math.max(1e-4, irr(this.envCam.position));
+    e0 = Math.max(1e-4, irr(this.envPos));
     for (const t of todo) {
       if (!cells.has(t.key)) { cells.set(t.key, irr(t.p)); if (!(await step())) return; }
     }
@@ -1670,7 +1774,12 @@ export class Stage {
         // 굽기 품질은 화면 성능 단계와 따로 — 굽기는 CPU 작업자가 하므로 코어가 넉넉하면(8 이상) 늘 고품질로. 화면이 버벅여 저사양이 된 PC 에서
         //   라이트맵까지 성긴 판(80mm · 광선 16)으로 구워 얼룩 · 뭉갠 모서리가 났다(사용자 2026-11-23 「라이트맵 퀄리티가 너무 떨어지는데?」)
         const lmq = (navigator.hardwareConcurrency || 4) >= 8 ? QUALITY_TIERS.high.lightmap : QUALITY_TIERS[this.quality].lightmap;
-        const run = () => bakeSpaceAO(room, this.kitchen ? [this.kitchen] : [], this.lightIn(), this.insideBoxes(), (ms, tex, avg, fade) => this.shellLightmap(ms, tex, avg, fade ? 'fade' : 'set'), (ms) => this.shellLightmap(ms, null), lmq, this.kitchenReceivers(), { stage });
+        const run = () => {
+          // 굽기 전에 화면 스레드에서 하는 일(빛 모으기 · 받는 면 고르기) — 오래 걸리면 개발 서버에 남긴다
+          const t0 = performance.now(), light = this.lightIn(), inside = this.insideBoxes(), recv = this.kitchenReceivers(), dt = performance.now() - t0;
+          if (import.meta.env.DEV && dt > 40) console.info(`[공간 라이트맵] 화면 스레드 ${Math.round(dt)}ms — 빛 모으기 · 받는 면 고르기`);
+          return bakeSpaceAO(room, this.kitchen ? [this.kitchen] : [], light, inside, (ms, tex, avg, fade) => this.shellLightmap(ms, tex, avg, fade ? 'fade' : 'set'), (ms) => this.shellLightmap(ms, null), lmq, recv, { stage });
+        };
         const info = await (this.buildFinal ? this.buildFinal(run) : run());
         if (!info) return;
         console.info('[공간 라이트맵]', info); this.envDirty = true; this.invalidate();
@@ -2017,7 +2126,7 @@ export class Stage {
     this.applyFloorReflection();
     this.applyCounterReflection();
     // 숨긴 벽 · 천장 방식이 바뀐다 — 다음 프레임에 다시 정한다
-    this.room?.group.traverse((o) => { delete o.userData.hid; o.layers.set(0); if (o.name === 'roof-shadow') o.visible = mode === 'raster'; });
+    this.room?.group.traverse((o) => { delete o.userData.hid; o.layers.set(0); if (o.name === 'roof-shadow') o.visible = mode === 'raster'; else if (o.name === 'house-merged') o.visible = false; });   // 합친 벽 사본은 실시간 화면에서만(다음 프레임에 다시 켠다) — 실사 방식에 조각과 겹쳐 넘어가지 않게
     this.kitchen?.traverse((o) => { delete o.userData.hid; o.layers.set(0); });
     this.windowLights.visible = mode === 'raster' && this.roomCfg.sky > 0;
     if (mode === 'mutracer') {
@@ -2091,12 +2200,21 @@ export class Stage {
       const segs = hg?.userData.wallSegs as WallSeg[] | undefined;
       let segHid: Set<string> | null = null;
       let inSp: Set<string> | null = null;
+      // 고른 방 안인가(고르지 않았으면 늘 참) — 천장 등기구도 쓴다(아래)
+      let inRoom: (o: THREE.Object3D) => boolean = () => true;
+      // 위에서 내려다봄(천장을 숨김) — 천장에 붙은 조명 · 에어컨 · 환기구도 같이 숨긴다(사용자 2026-11-25 「거실만 보는데 천장에 거실하고 다른 공간의 천장이 보이는데」 —
+      //   천장판만 숨겨 그 아래 붙은 등 · 에어컨이 허공에 떠 보였다)
+      const dz = this.getDesign?.();
+      const above = !!dz && cp.y >= dz.room.h * S;
+      const onCeil = (o: THREE.Object3D) => (o.userData.onCeil ??= !!dz && new THREE.Box3().setFromObject(o).min.y > dz.room.h * S - 0.25) as boolean;
       if (segs && hg) {
         const T = this.controls.target, wv = this.wallView;
         type Face = { seg: string; room: string; n: [number, number]; p: [number, number] };
         type Space = { id: string; rooms: string[]; polys: [number, number][][]; kitchen: boolean };
         const faces = (hg.userData.wallFaces ?? []) as Face[];
-        const sp = wv.space ? ((hg.userData.spaces ?? []) as Space[]).find((x) => x.id === wv.space) ?? null : null;
+        // 고른 것 = 방 하나(평면도에서 누른 방) — 벽 없이 이어진 옆 방은 숨는다(트인 경계는 벽 없이 끊김)
+        const rm = wv.space ? ((hg.userData.rooms ?? []) as { id: string; poly: [number, number][]; kitchen: boolean }[]).find((x) => x.id === wv.space) : undefined;
+        const sp: Space | null = rm ? { id: rm.id, rooms: [rm.id], polys: [rm.poly], kitchen: rm.kitchen } : null;
         inSp = sp ? new Set(sp.rooms) : null;
         // 벽 마디 → 닿은 방 · 외벽(한쪽에만 방)
         let info = hg.userData.segInfo as Map<string, { rooms: Set<string>; sides: Set<string> }> | undefined;
@@ -2127,6 +2245,10 @@ export class Stage {
         }
         const hid = segHid;
         const WALL = /^house-(wall|out|cap)$/;
+        // 합친 사본(house-merged) — 그 사본이 맡은 벽 마디에 숨김 · 반투명이 하나도 없고 실시간 화면이면 조각 대신 사본을 그린다(그리기 호출 줄이기).
+        //   조각은 숨김 층으로 — 그림자 · 실내 환경맵 · 라이트맵은 계속 조각으로
+        const whole = new Map<THREE.Object3D, boolean>();
+        for (const M of houseMerged(hg)) whole.set(M, this.mode === 'raster' && !(M.userData.houseWall as string[]).some((x) => hid.has(x) || trans.has(x)) && syncMerged(M));
         const polys = sp?.polys ?? null;
         const inPolys = (o: THREE.Object3D) => { if (!polys) return true; const q = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()); return polys.some((pl) => { let c = false; for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) { const [xi, zi] = pl[i], [xj, zj] = pl[j]; if ((zi > q.z) !== (zj > q.z) && q.x < ((xj - xi) * (q.z - zi)) / (zj - zi) + xi) c = !c; } return c; }); };
         this.room.group.traverse((o) => {
@@ -2134,25 +2256,46 @@ export class Stage {
           const hw = o.userData.houseWall as string | string[] | undefined;
           if (hw == null || hw === '') return;
           const ids = [hw].flat(), off = ids.some((x) => hid.has(x)), see = ids.some((x) => trans.has(x));
-          if (WALL.test(o.name)) { hide(o, !off); this.setSeeThrough(o as THREE.Mesh, see && !off); return; }
+          if (o.name === 'house-merged') { o.visible = whole.get(o) === true; return; }
+          if (WALL.test(o.name)) {
+            const mv = mergedViewOf(o);
+            if (mv && whole.get(mv)) { o.visible = true; setLayer(o, true); return; }
+            hide(o, !off); this.setSeeThrough(o as THREE.Mesh, see && !off); return;
+          }
           // 벽에 붙은 것 — 숨은 벽 · 반투명 벽이면 같이 숨김. 붙박이장은 고른 공간 것만
           const wr = o.userData.wardRoom as string | undefined;
-          hide(o, !off && !see && (!inSp || !wr || inSp.has(wr)));
+          // 설비(스위치 · 콘센트 · 랜 단자)는 벽 어느 쪽 면에 붙었는지로 — 옆 방 쪽 면에 붙은 것은 고른 방에서 숨긴다
+          const dev = o.parent?.name === 'house-devices';
+          hide(o, !off && !see && (!inSp || !wr || inSp.has(wr)) && (!inSp || !dev || inPolys(o)));
         });
+        inRoom = inPolys;
         // 고른 공간 밖 — 바닥 · 바탕 · 막힌 덩어리 · 설비 · 조명 기구
         for (const c of hg.children) {
           if (c.name === 'house-floor') hide(c, !inSp || inSp.has(c.userData.houseRoom as string));
           else if (c.name === 'house-base' || c.name === 'house-solid') hide(c, !inSp);
+          // 벽 마디에 안 붙은 조각(막힌 자리 위 벽 윗면 등) — 고른 방 밖이면 숨김. 예전엔 어느 규칙에도 안 걸려 다른 공간 위에 검은 판이 떠 있었다
+          else if ((c as THREE.Mesh).isMesh && c.name !== 'ceiling' && c.name !== 'roof-shadow' && (c.userData.houseWall == null || c.userData.houseWall === '')) hide(c, inPolys(c));
         }
-        for (const gname of ['house-devices', 'house-lamps']) for (const c of this.room.group.getObjectByName(gname)?.children ?? []) if (c.userData.houseWall == null || c.userData.houseWall === '') hide(c, inPolys(c));
+        for (const gname of ['house-devices', 'house-lamps']) for (const c of this.room.group.getObjectByName(gname)?.children ?? []) if (c.userData.houseWall == null || c.userData.houseWall === '') hide(c, inPolys(c) && !(above && onCeil(c)));
       }      // 부엌 엔진 벽 — 집 모드면 같은 줄에 선 집 벽을 따른다(집 벽과 부엌 장이 따로 숨지 않게). 그 줄에 집 벽이 없으면 예전 규칙
-      const onLine = (w: { p: THREE.Vector3; n: THREE.Vector3 }, s: WallSeg) => {
+      // 같은 줄 = 방향이 같고 벽 면에서 벽 두께 안, 그리고 벽을 따라 실제로 겹친다. 예전엔 겹침을 안 봐 같은 줄 위 집 반대편 벽 마디까지 잡혔다 —
+      //   「현재 공간만」으로 부엌 방을 고르면 그 마디(부엌에 안 닿아 숨는다) 때문에 부엌 벽이 숨은 것으로 쳐져 그 벽의 장이 사라졌다
+      //   (사용자 2026-11-25 「부엌 공간만 보기가 되면 일부장이 안보여」)
+      const dWall = this.getDesign?.();
+      /** 벽 마디가 이 부엌 벽과 겹치는 길이(m) — 같은 줄이 아니면 0 */
+      const onLine = (w: { wall: number; p: THREE.Vector3; n: THREE.Vector3 }, s: WallSeg) => {
         const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1], L = Math.hypot(dx, dz) || 1e-9;
-        return Math.abs((dx * w.n.x + dz * w.n.z) / L) < 0.02 && Math.abs(((s.a[0] + s.b[0]) / 2 - w.p.x) * w.n.x + ((s.a[1] + s.b[1]) / 2 - w.p.z) * w.n.z) < s.t / 2 + 0.06;
+        if (!(Math.abs((dx * w.n.x + dz * w.n.z) / L) < 0.02 && Math.abs(((s.a[0] + s.b[0]) / 2 - w.p.x) * w.n.x + ((s.a[1] + s.b[1]) / 2 - w.p.z) * w.n.z) < s.t / 2 + 0.06)) return 0;
+        if (!dWall || w.wall > 3) return L;   // 부엌 네 벽만 길이를 안다(p = 벽 가운데)
+        const tx = -w.n.z, tz = w.n.x, half = (Math.abs(w.n.x) > 0.5 ? dWall.room.d : dWall.room.w) * S / 2;
+        const c = w.p.x * tx + w.p.z * tz, u0 = s.a[0] * tx + s.a[1] * tz, u1 = s.b[0] * tx + s.b[1] * tz;
+        return Math.max(0, Math.min(Math.max(u0, u1), c + half) - Math.max(Math.min(u0, u1), c - half));
       };
       for (const w of this.room.walls) {
-        const line = segs && segHid ? segs.filter((s) => onLine(w, s)) : [];
-        const on = w.keep || (line.length ? !line.some((s) => segHid!.has(s.id)) : new THREE.Vector3().subVectors(cp, w.p).dot(w.n) > -0.05);
+        // 그 벽과 겹치는 집 벽 마디 — 겹친 길이의 절반 넘게 숨었으면 부엌 벽도 숨은 것(벽 한 줄이 마디 여럿에 걸칠 수 있다)
+        let lenAll = 0, lenHid = 0;
+        if (segs && segHid) for (const s of segs) { const ov = onLine(w, s); if (ov > 0.1) { lenAll += ov; if (segHid.has(s.id)) lenHid += ov; } }
+        const on = w.keep || (lenAll > 0 ? lenHid <= lenAll / 2 : new THREE.Vector3().subVectors(cp, w.p).dot(w.n) > -0.05);
         hideWall(w.obj, on);
         if (!w.keep) shown.set(w.wall, on);
       }
@@ -2164,7 +2307,7 @@ export class Stage {
       //   공간 필터로 숨긴 것은 표시(spaceHid)해 두고, 필터가 풀리면 그것만 되돌린다 — 벽에 안 붙은 아일랜드 · 식탁은 위 벽 규칙이 다시 켜 주지 않아
       //   공간을 골랐다 「전체」로 돌아와도 숨은 채 남았다(사용자 2026-11-24 「아일랜드 장이 배치 안 되고 있어」)
       if (this.kitchen) {
-        const spK = inSp ? ((this.room.group.getObjectByName('house')?.userData.spaces ?? []) as { id: string; kitchen: boolean }[]).find((x) => x.id === this.wallView.space)?.kitchen : true;
+        const spK = inSp ? ((this.room.group.getObjectByName('house')?.userData.rooms ?? []) as { id: string; kitchen: boolean }[]).find((x) => x.id === this.wallView.space)?.kitchen : true;
         for (const o of this.kitchen.children) {
           if (!spK) { hide(o, false); o.userData.spaceHid = true; }
           else if (o.userData.spaceHid) { o.userData.spaceHid = false; if (o.userData.wall == null) hide(o, true); }
@@ -2179,6 +2322,9 @@ export class Stage {
         // 지붕판 — 실시간은 늘 숨김 층(그림자만), 실사는 안 넣는다(위에서 볼 때 화면을 가린다)
         else if (o.name === 'roof-shadow') { o.visible = this.mode === 'raster'; setLayer(o, true); }
       });
+      // 부엌 천장 등기구 — 켜고 끄기(visible)는 조명 설정이 정하므로 층으로만 숨긴다: 고른 방 밖이면.
+      //   위에서 볼 때는 남긴다 — 등기구는 위에서 눌러 고르고 천장을 따라 끌어 옮긴다
+      for (const fx of this.lampFx.children) setLayer(fx, !inRoom(fx));
       // 굽기 화면 — 시점과 화면에서만 숨길 것(카메라 쪽 벽 · 위에서 본 천장 · 그 벽 장). 실시간 화면과 같은 집 모형 보기(그 화면은 마우스를 안 받는다 — embed.ts)
       if (this.mode === 'bake') {
         const hid: number[] = [];
@@ -2211,7 +2357,8 @@ export class Stage {
       // 꺼진(밝기 0) 조명은 그림자 맵을 그리지 않는다 — 예전엔 천장 조명 「없음」이어도 메인 조명 그림자 맵(2048²)을 매 프레임 그렸다
       for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow && l.intensity > 0) l.shadow.needsUpdate = true; }
     }
-    if (this.envDirty && this.raster.ready && performance.now() - this.envAt > 100) this.updateEnv();
+    if (this.envJob) { if (this.raster.ready) this.envStep(); }
+    else if (this.envDirty && this.raster.ready && performance.now() - this.envAt > 100) this.updateEnv();
     else if (this.spaceEnvTodo.length && this.mode === 'raster' && this.raster.ready && performance.now() - this.envAt > 30) this.captureSpaceEnv();
     if (!this.raster.ready) return;
     this.withView(() => this.raster.render());

@@ -128,6 +128,17 @@ input { font: inherit; }
 #ward-panel .ward-types .card { cursor: pointer; }
 #ward-panel .ward-types .card img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }
 #ward-panel .ward-types .card:disabled { opacity: .4; cursor: default; }
+/* 놓을 자리 — 방 평면 위에 장이 들어갈 수 있는 벽 구간(사용자 2026-11-26 「수납장 배치 위치 정하는 내용이없다」). 좌표는 집 mm 그대로 */
+#ward-panel .ward-spots svg { display: block; width: 100%; max-height: 220px; background: #fafaf8; border: 1px solid var(--line); border-radius: 10px; }
+#ward-panel .ward-spots .room { fill: #f1f0ec; stroke: #333; stroke-width: 70; stroke-linejoin: miter; }
+#ward-panel .ward-spots .cand { cursor: pointer; }
+#ward-panel .ward-spots .cand polygon { fill: #d6d6d2; stroke: #8a8a86; stroke-width: 24; }
+#ward-panel .ward-spots .cand:hover polygon { fill: #c3d2ff; stroke: #2f6bff; }
+#ward-panel .ward-spots .cand.on polygon { fill: #111; stroke: #111; }
+#ward-panel .ward-spots .cand text { font-size: 230px; text-anchor: middle; dominant-baseline: central; fill: #333; pointer-events: none; }
+#ward-panel .ward-spots .cand.on text { fill: #fff; }
+#ward-panel .ward-spot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--sub); min-height: 8px; }
+#ward-panel .ward-spot-row .btn-mini { flex: none; white-space: nowrap; }
 #ward-panel .ward-layouts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 #ward-panel .ward-layouts .card { cursor: pointer; } #ward-panel .ward-layouts svg { width: auto; height: 40px; }
 #ward-panel .ward-size { display: flex; gap: 6px; align-items: center; } #ward-panel .ward-size input { width: 120px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }

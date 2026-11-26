@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import type { Design as WardDesign, Planner } from '@storage/catalog';
 import { ACC_INFO } from '@storage/props';
 import { arrange } from '@storage/arrange';
-import { plannerOf, wardBuilt, wardDesignOf, wardSpots, type WardSpot } from './houseWardrobe';
+import { plannerOf, roomLabel, wardBuilt, wardDesignOf, wardSpots, wardrobeSpotsOf, type WardSpot } from './houseWardrobe';
 import type { Design, WardLayout } from './plan';
 
 export interface WardCtx {
@@ -32,6 +32,21 @@ function layoutIcon(id: WardLayout) {
   const L = id === 'openL' || id === 'openBoth' ? 14 : 0, R = id === 'openR' || id === 'openBoth' ? 14 : 0;
   const x0 = 6, x1 = x0 + L + 40 + R, wx = x0 + L;
   return `<svg viewBox="0 0 ${x1 + 6} 40" width="${x1 + 6}" height="40" aria-hidden="true"><rect x="${x0}" y="6" width="${x1 - x0}" height="30" fill="#f4f4f2"/><rect x="${wx}" y="6" width="40" height="9" fill="#bbb"/><path d="M${x0} 36V6H${x1}V36" fill="none" stroke="#333" stroke-width="2.5"/></svg>`;
+}
+
+/** 놓을 자리 평면 그림 — 방 모양 위에 장이 들어갈 수 있는 벽 구간을 장 깊이만큼의 네모로. 방향은 평면도 창과 같다(오른쪽 = x · 아래 = z).
+ *  사용자 2026-11-26 「수납장 배치 위치 정하는 내용이없다」 — 예전엔 가장 긴 벽에 자동으로만 놓았다 */
+function spotMap(room: WardSpot['room'], cands: WardSpot[], cur: string) {
+  const xs = room.poly.map((p) => p[0]), zs = room.poly.map((p) => p[1]);
+  const x0 = Math.min(...xs), z0 = Math.min(...zs), bw = Math.max(...xs) - x0, bh = Math.max(...zs) - z0, pad = 260, D = 600;
+  const f = (v: number) => Math.round(v);
+  const boxes = cands.map((c) => {
+    const [a, b] = c.ends, q = [a, b, [b[0] + c.n[0] * D, b[1] + c.n[1] * D], [a[0] + c.n[0] * D, a[1] + c.n[1] * D]];
+    const mx = (a[0] + b[0]) / 2 + c.n[0] * D / 2, mz = (a[1] + b[1]) / 2 + c.n[1] * D / 2, vert = Math.abs(c.x[1]) > 0.5;
+    return `<g class="cand${c.key === cur ? ' on' : ''}" data-wspot="${c.key}"><title>${won(c.w)}mm — 눌러서 이 자리에 놓기</title><polygon points="${q.map((p) => `${f(p[0])},${f(p[1])}`).join(' ')}"/>`
+      + `<text x="${f(mx)}" y="${f(mz)}" ${vert ? `transform="rotate(-90 ${f(mx)} ${f(mz)})"` : ''}>${won(c.w)}</text></g>`;
+  }).join('');
+  return `<svg viewBox="${f(x0 - pad)} ${f(z0 - pad)} ${f(bw + pad * 2)} ${f(bh + pad * 2)}" preserveAspectRatio="xMidYMid meet" aria-label="놓을 자리"><polygon class="room" points="${room.poly.map((p) => `${f(p[0])},${f(p[1])}`).join(' ')}"/>${boxes}</svg>`;
 }
 
 let ctx: WardCtx;
@@ -61,25 +76,40 @@ export async function renderWardPanel(r: string) {
   if (!c) { box.innerHTML = '<h1>붙박이장</h1><p class="ward-hint">이 방 벽에는 붙박이장 자리가 없습니다.</p>'; return; }
   const { pl, sp, des, layout, space } = c, t = pl.type(des.typeId), q = pl.quote(des), minW = pl.minWidth(t.id);
   const allSame = des.slots.every((x) => x.doorColorId == null && !x.doors?.some((v) => v != null));
-  box.innerHTML = `<h1>${esc(sp.room.name || '안방')} 붙박이장 <small>붙박이장 플래너 장 · 놓을 벽은 자동(창 · 문 · 패널을 피한 가장 긴 벽)</small></h1>
+  const cands = wardrobeSpotsOf(ctx.d(), sp.room), picked = !!ctx.d().houseWard?.[r]?.spot && cands.some((x) => x.key === ctx.d().houseWard?.[r]?.spot);
+  box.innerHTML = `<h1>${esc(roomLabel(ctx.d(), sp.room))} 붙박이장 <small>붙박이장 플래너 장 · ${picked ? '놓을 자리를 직접 골랐어요' : '놓을 자리는 자동(창 · 문 · 패널을 피한 가장 긴 벽)'}</small></h1>
     <div class="ward-meta">자리 ${won(space)}mm · 장 가로 ${won(des.width)}mm · 깊이 600 · 높이 2,400</div>
-    <h2><i>1</i> 장 종류 <small>${esc(t.groupDesc)}</small></h2>
+    <h2><i>1</i> 놓을 자리 <small>${cands.length > 1 ? `${cands.length}곳 — 그림에서 벽 자리를 눌러 옮겨요` : '이 방에서 놓을 수 있는 자리는 한 곳이에요'}</small></h2>
+    <div class="ward-spots">${spotMap(sp.room, cands, sp.key)}</div>
+    <div class="ward-spot-row"><span>${cands.length > 1 ? '숫자는 그 자리 가로(mm) · 창 · 문 · 문 앞 · 패널 자리는 빼고 남는 구간이에요.' : ''}</span>${picked ? '<button class="btn-mini" data-wspot-auto title="가장 긴 벽으로 되돌리기">자동으로</button>' : ''}</div>
+    <h2><i>2</i> 장 종류 <small>${esc(t.groupDesc)}</small></h2>
     <div class="ward-types">${pl.cat.types.map((x) => { const ok = space >= pl.minWidth(x.id); return `<button class="card${x.id === t.id ? ' on' : ''}" data-wtype="${x.id}"${ok ? '' : ' disabled title="이 자리에는 들어가지 않는 종류"'}><img loading="lazy" src="${img(x.image)}" alt="">${esc(x.name)}</button>`; }).join('')}</div>
-    <h2><i>2</i> 공간 구조 <small>열린 쪽 옆면에는 엔드판넬(EP)이 자동으로 붙습니다</small></h2>
+    <h2><i>3</i> 공간 구조 <small>열린 쪽 옆면에는 엔드판넬(EP)이 자동으로 붙습니다</small></h2>
     <div class="ward-layouts">${LAYOUTS.map(([id, name]) => `<button class="card${id === layout ? ' on' : ''}" data-wlay="${id}">${layoutIcon(id)}<span>${name}</span></button>`).join('')}</div>
-    <h2><i>3</i> 장 크기 <small>${won(minW)} ~ ${won(space)}mm</small></h2>
+    <h2><i>4</i> 장 크기 <small>${won(minW)} ~ ${won(space)}mm</small></h2>
     <div class="ward-size"><input type="number" step="10" min="${minW}" max="${space}" value="${des.width}"><span>mm</span><button class="btn-mini" data-wsize>적용</button></div>
     <p class="ward-hint">자리보다 작게 넣으면 공간 구조대로 남는 쪽을 비워요(꽉 채우기였으면 오른쪽).</p>
-    <h2><i>4</i> 도어 스타일 <small>모든 도어 한 번에 · ${t.doorColors.length}색</small></h2>
+    <h2><i>5</i> 도어 스타일 <small>모든 도어 한 번에 · ${t.doorColors.length}색</small></h2>
     <div class="swatches">${t.doorColors.map((cc) => `<button class="sw${allSame && cc.id === des.doorColorId ? ' on' : ''}" data-wcolor="${cc.id}" title="${esc(cc.lineup)} ${esc(cc.name)} — 모든 도어를 이 색으로"><img loading="lazy" src="${img(cc.image)}" alt=""><span>${esc(cc.name)}</span></button>`).join('')}</div>
     ${allSame ? '' : '<p class="ward-hint">도어마다 색이 달라요 — 위 색을 누르면 모든 도어가 그 색으로 맞춰져요.</p>'}
     <p class="ward-hint">도어 한 짝만 바꾸려면 3D 화면에서 그 도어를, 칸(몸통)은 문을 열고 칸을 누르면 메뉴가 떠요. 원하는 구성을 아래 입력줄에 말해도 돼요.</p>
     <div class="ward-foot"><div><span>총 구매가</span><b>${won(q.total)}<small>원</small></b></div><button class="btn-mini" data-wquote>견적 보기</button></div>`;
 }
 
+/** 놓을 자리 바꾸기 — 설계(종류 · 색 · 칸)는 그대로 두고 자리만. 새 자리 가로가 다르면 그 가로로 다시 짠다(wardDesignOf) */
+function setSpot(r: string, key: string | undefined) {
+  const d = ctx.d(), st = d.houseWard?.[r] ?? {};
+  if ((st.spot ?? undefined) === key) return;
+  d.houseWard = { ...d.houseWard, [r]: { ...st, spot: key } };
+  part = null; ctx.highlight(null);
+  ctx.changed(() => { if (rid === r) void renderWardPanel(r); });
+}
 async function panelClick(e: MouseEvent) {
+  const sEl = (e.target as Element).closest<SVGGElement>('[data-wspot]');
+  if (sEl && rid) { setSpot(rid, sEl.dataset.wspot); return; }
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
   if (!b || b.disabled || !rid) return;
+  if (b.dataset.wspotAuto != null) { setSpot(rid, undefined); return; }
   const r = rid, c = await cur(r);
   if (!c) return;
   const { pl, des, layout, space } = c;

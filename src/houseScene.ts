@@ -8,7 +8,7 @@
 //   userData.lmCell = 텍셀 배율 — 주방이 든 방 1, 나머지 방 2(굽는 시간을 줄인다. 주방 밖은 그늘 경계가 조금 무르다)
 import * as THREE from 'three';
 import { buildHouse3D } from '@floorplan/house3d';
-import { cellOutline, inside } from './houseKitchen';
+import { cellOutline, inside, largestRect } from './houseKitchen';
 import type { HouseInfo, P2 } from './house';
 
 /** 문 자리 바닥 — 문을 밀어서 여는 쪽 방(문짝이 넘어가는 방의 반대편)이 문 자리(문 폭 × 벽 두께)를 다 갖는다. 방 다각형은 벽 중심선이라 문 자리 바닥이 벽 한가운데에서
@@ -260,6 +260,13 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
     sp.name = names.join(' · ');
   }
   g.userData.spaces = [...spaces.values()].filter((sp) => sp.name);
+  // 방 하나씩 — 「현재 공간만」은 누른 방 하나(사용자 2026-11-25 「1번으로」). main = 방 안 가장 큰 네모(엔진 m) — ㄱ자 거실처럼 복도가 붙은 방은
+  //   그 몸통 가운데로 카메라를 맞춘다(「거실 복도가 균형이 안 맞으면 메인 공간의 가운데를 기준으로」)
+  g.userData.rooms = rooms.map((r) => {
+    const m = largestRect(r.poly);
+    return { id: r.id, name: r.name, kind: r.kind, kitchen: r.id === kRoom?.id, poly: r.poly.map((p) => [(p[0] - at.x) * S, (p[1] - at.z) * S] as [number, number]),
+      main: m ? [(m.x0 - at.x) * S, (m.z0 - at.z) * S, (m.x1 - at.x) * S, (m.z1 - at.z) * S] as [number, number, number, number] : null };
+  });
   // 천장 — 방마다 한 장(방 모양 그대로, 아래를 본다), 높이 H. 이름 'ceiling' 이라 위에서 내려다보면 화면에서 숨는다(scene)
   const cm = new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.9, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
   for (const r of rooms) {
@@ -272,6 +279,9 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   // 방이 없는 자리(벽 사이 틈 · 트인 통로 위 벽 두께 띠 · 이름 없는 칸)도 덮는 바탕 천장 — 집 안 바닥과 같은 사각형들, 방 천장보다 2mm 위.
   //   라이트맵도 받는다(성기게) — 예전엔 안 받아 트인 통로 위 띠만 실시간 빛으로 그려져 양옆 방 천장과 밝기가 끊겼다(사용자 2026-11-20).
   //   방 천장 뒤에 가려진 부분은 텍셀만 차지한다(구울 때 표본은 면 아래 1.5cm — 방 천장 아래라 그 방 빛을 받는다)
+  //   사각형이 집 하나에 200개 가까이 나온다 — 가운데가 든 방별로 모아 한 물체로 합친다(아래 compact). 한 장으로 다 합치지 않는 까닭: 라이트맵 조각이
+  //   집 전체 네모 하나가 되어, 부엌 장을 고칠 때마다 집 전체 천장을 다시 굽는다(조각 네모가 바뀐 자리와 겹치면 다시 굽는다 — spaceao farOf)
+  const baseCeil = new Map<string, THREE.Mesh[]>();
   for (const f of h.floor ?? []) {
     const xs = f.map((p) => p[0] - at.x), zs = f.map((p) => p[1] - at.z);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
@@ -279,7 +289,10 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
     c.rotation.x = Math.PI / 2; c.position.set((x0 + x1) * S / 2, (H + 2) * S, (z0 + z1) * S / 2);
     c.name = 'ceiling'; c.castShadow = c.receiveShadow = true; c.userData.lmFar = true;
     g.add(c);
+    const k = roomAt((x0 + x1) * S / 2, (z0 + z1) * S / 2)?.id ?? '-';
+    let l = baseCeil.get(k); if (!l) baseCeil.set(k, l = []); l.push(c);
   }
+  for (const l of baseCeil.values()) mergeInto(g, l);
   // 지붕판 — 그림자 전용(scene 이 숨김 층에 둔다 · 실시간에서만). 천장은 두께 없는 판이라 벽 윗면과 만나는 줄에서 그림자 보정만큼 햇빛이 샜다
   //   (복도 벽 위 끝에 빛 점선 — 사용자 2026-11-19 그림의 빨간 원). 엔진 방의 지붕판(room3d)은 부엌만 덮어 집 모드에선 나머지 방이 비었다 — 집 전체를 두께 200 판으로
   {
@@ -292,8 +305,133 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       g.add(roof);
     }
   }
+  // ── 그리기 호출 줄이기(사용자 2026-11-25 「저사양에서의 최대성능 60프레임」 — 실측: 집 물체 1,016개가 한 장 CPU 시간의 70%, 삼각형은 2만 8천뿐).
+  //   재질을 바꾸면 집을 통째로 다시 짓고 그 끝에서 다시 합친다 — 합치는 기준은 「같은 재질」이라 벽 · 바닥마다 다른 재질을 써도 그대로 나뉜다
+  // ① 바탕 바닥(방 없는 자리 — 사각형마다 상자 하나 · 재질도 제각각 사본) → 색별 하나
+  {
+    const by = new Map<string, THREE.Mesh[]>();
+    for (const c of g.children) {
+      const m = c as THREE.Mesh;
+      if (!m.isMesh || m.name !== 'house-base' || Array.isArray(m.material)) continue;
+      const mt = m.material as THREE.MeshStandardMaterial, k = `${mt.type}|${mt.color?.getHexString()}|${mt.roughness}|${mt.map?.uuid ?? ''}|${m.castShadow}|${m.receiveShadow}`;
+      let l = by.get(k); if (!l) by.set(k, l = []); l.push(m);
+    }
+    for (const l of by.values()) mergeInto(g, l);
+  }
+  // ② 문 · 창 — 한 짝 안에서 같은 재질 부품끼리(문선 6 + 문틀 3 → 1, 손잡이 6 + 경첩 3 → 1 …). 문 하나 19개 → 3개
+  for (const c of g.children) {
+    if (!/^house-(door|window|entry-door)$/.test(c.name)) continue;
+    const by = new Map<THREE.Material, THREE.Mesh[]>();
+    //   유리(window-glass)는 합치지 않는다 — 라이트맵 굽기가 유리 물체 하나하나에서 「창으로 드는 하늘빛」 면을 잡는다(scene lightIn). 두 짝을 합치면 빛 면이
+    //   바깥 유리 면 하나로 합쳐져 안쪽 짝 자리의 빛이 창짝 뒤로 물러나고, 그 방 벽이 어두워졌다(2026-11-25 합치기 전후 비교 — 침실 벽 하늘빛 30% 감소)
+    for (const p of c.children) { const m = p as THREE.Mesh; if (!m.isMesh || Array.isArray(m.material) || m.children.length || m.name === 'window-glass') continue; let l = by.get(m.material); if (!l) by.set(m.material, l = []); l.push(m); }
+    for (const l of by.values()) mergeInto(c, l);
+  }
+  // ③ 벽 면 · 벽 윗면 · 바깥 면 — 벽 마디별 조각은 그대로 두고(벽을 숨길 때 · 그림자 · 라이트맵은 조각으로), 숨긴 벽이 없을 때 화면에는 합친 사본을 그린다(scene).
+  //   벽 면은 방 · 재질별, 윗면 · 바깥 면은 재질별 하나
+  {
+    const by = new Map<string, THREE.Mesh[]>();
+    for (const c of g.children) {
+      const m = c as THREE.Mesh;
+      if (!m.isMesh || !/^house-(wall|out|cap)$/.test(m.name) || Array.isArray(m.material) || !m.userData.houseWall) continue;
+      const k = `${m.name}|${m.name === 'house-wall' ? m.userData.houseRoom : ''}|${(m.material as THREE.Material).uuid}`;
+      let l = by.get(k); if (!l) by.set(k, l = []); l.push(m);
+    }
+    const views: THREE.Mesh[] = [];
+    for (const l of by.values()) {
+      if (l.length < 2 || NO_MERGE) continue;
+      const M = new THREE.Mesh(new THREE.BufferGeometry(), l[0].material);
+      M.name = 'house-merged'; M.visible = false; M.castShadow = false; M.receiveShadow = l[0].receiveShadow;
+      M.userData.houseWall = [...new Set(l.map((p) => p.userData.houseWall as string))];
+      M.userData.mergedName = l[0].name;
+      if (l[0].name === 'house-wall') M.userData.mergedRoom = l[0].userData.houseRoom;   // 벽 면 사본은 방 하나의 것 — 반사 범위(scene reflOutside)가 본다
+      g.add(M);
+      partsOf.set(M, l.map((p) => ({ m: p, y: p.position.y, sy: p.scale.y })));
+      for (const p of l) viewOf.set(p, M);
+      views.push(M);
+    }
+    mergedViews.set(g, views);
+  }
   g.name = 'house';
   return g;
+}
+
+/** 시험용 — ?nomerge 이면 합치지 않는다(합치기 전 모습 · 성능과 비교) */
+const NO_MERGE = typeof location !== 'undefined' && new URLSearchParams(location.search).has('nomerge');
+/** 합친 사본(house-merged) ↔ 벽 조각. userData 에 두지 않는다 — 물체를 복제하면 userData 를 JSON 으로 옮겨 서로 가리키는 값에서 죽는다 */
+const partsOf = new WeakMap<THREE.Mesh, { m: THREE.Mesh; y: number; sy: number }[]>();
+const viewOf = new WeakMap<THREE.Object3D, THREE.Mesh>();
+const mergedViews = new WeakMap<THREE.Object3D, THREE.Mesh[]>();
+const viewSig = new WeakMap<THREE.Mesh, string>();
+/** 집 묶음의 합친 사본들 */
+export function houseMerged(house: THREE.Object3D): THREE.Mesh[] { return mergedViews.get(house) ?? []; }
+/** 이 벽 조각을 대신 그리는 합친 사본(없으면 undefined) */
+export function mergedViewOf(part: THREE.Object3D): THREE.Mesh | undefined { return viewOf.get(part); }
+/** 합친 사본을 지금 조각들에 맞춘다 — 조각의 형상(라이트맵을 구우면 uv1 이 든 새 형상으로 바뀐다) · 재질(라이트맵 사본)이 바뀌었으면 다시 합친다.
+ *  쓸 수 없으면 false(조각 재질이 서로 다름 — 반투명 벽 · 굽는 중 일부만 입힘, 조각이 안 보이거나 솟는 중 — 생성 애니메이션) → 조각을 그대로 그린다 */
+export function syncMerged(M: THREE.Mesh): boolean {
+  const parts = partsOf.get(M);
+  if (!parts?.length) return false;
+  const mat = parts[0].m.material;
+  if (Array.isArray(mat)) return false;
+  let sig = mat.uuid, uv1All = true;
+  for (const { m, y, sy } of parts) {
+    if (m.material !== mat || !m.visible || m.parent !== M.parent || m.scale.y !== sy || m.position.y !== y) return false;
+    const u1 = m.geometry.getAttribute('uv1') as THREE.BufferAttribute | undefined;
+    if (!u1) uv1All = false;
+    sig += `|${m.geometry.uuid}:${u1 ? `${u1.id}.${u1.version}` : '-'}`;
+  }
+  if (sig !== viewSig.get(M)) {
+    const P: number[] = [], N: number[] = [], U: number[] = [], U1: number[] = [];
+    for (const { m } of parts) appendGeo(m, P, N, U, uv1All ? U1 : null);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+    if (uv1All) geo.setAttribute('uv1', new THREE.Float32BufferAttribute(U1, 2));
+    M.geometry.dispose(); M.geometry = geo;
+    viewSig.set(M, sig);
+  }
+  if (M.material !== mat) M.material = mat;
+  return true;
+}
+const _v = new THREE.Vector3(), _nm = new THREE.Matrix3();
+/** 메시의 삼각형을 부모 좌표로 옮겨 배열 끝에 붙인다(색인 없는 삼각형 · 위치 · 법선 · uv · uv1) */
+function appendGeo(m: THREE.Mesh, P: number[], N: number[], U: number[], U1: number[] | null) {
+  m.updateMatrix();
+  const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+  const pos = src.getAttribute('position'), nor = src.getAttribute('normal'), uv = src.getAttribute('uv'), u1 = src.getAttribute('uv1');
+  _nm.getNormalMatrix(m.matrix);
+  const flip = m.matrix.determinant() < 0, n0 = P.length / 3;
+  for (let i = 0; i < pos.count; i++) {
+    _v.fromBufferAttribute(pos, i).applyMatrix4(m.matrix); P.push(_v.x, _v.y, _v.z);
+    if (nor) { _v.fromBufferAttribute(nor, i).applyMatrix3(_nm).normalize(); N.push(_v.x, _v.y, _v.z); } else N.push(0, 0, 0);
+    U.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
+    if (U1) U1.push(u1 ? u1.getX(i) : 0, u1 ? u1.getY(i) : 0);
+  }
+  // 뒤집힌(거울) 물체 — 삼각형 둘레 방향을 되돌린다
+  if (flip) for (let t = n0; t + 2 < P.length / 3; t += 3) for (const [A, w] of [[P, 3], [N, 3], [U, 2], ...(U1 ? [[U1, 2]] : [])] as [number[], number][]) for (let k = 0; k < w; k++) { const a = (t + 1) * w + k, b = (t + 2) * w + k, x = A[a]; A[a] = A[b]; A[b] = x; }
+  if (!nor) for (let t = n0; t + 2 < P.length / 3; t += 3) {   // 법선이 없던 것 — 면 법선
+    const a = new THREE.Vector3(P[t * 3], P[t * 3 + 1], P[t * 3 + 2]), b = new THREE.Vector3(P[t * 3 + 3], P[t * 3 + 4], P[t * 3 + 5]), c = new THREE.Vector3(P[t * 3 + 6], P[t * 3 + 7], P[t * 3 + 8]);
+    const n = b.sub(a).cross(c.sub(a)).normalize(); for (let k = 0; k < 3; k++) { N[(t + k) * 3] = n.x; N[(t + k) * 3 + 1] = n.y; N[(t + k) * 3 + 2] = n.z; }
+  }
+  if (src !== m.geometry) src.dispose();
+}
+/** 같은 부모 · 같은 재질 물체 여럿을 하나로(첫 물체 자리에 · 이름 · userData · 그림자 설정은 첫 물체 것). 둘 미만이면 그대로 */
+function mergeInto(parent: THREE.Object3D, list: THREE.Mesh[]): THREE.Mesh | null {
+  if (list.length < 2 || NO_MERGE) return list[0] ?? null;
+  const P: number[] = [], N: number[] = [], U: number[] = [], starts: number[] = [];
+  for (const m of list) { starts.push(P.length / 3); appendGeo(m, P, N, U, null); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+  // 합치기 전 부품의 첫 꼭짓점 — 라이트맵은 조각을 부품별로 나눈다(spaceao). 한 평면의 부품을 한 조각으로 묶으면 얇은 문선 · 문틀이 문 구멍 전체 네모의 성긴 칸으로
+  //   구워져 칸 가운데가 문틀 밖에 놓인다(문틀 안쪽 면이 어둡게 나왔다 — 2026-11-25 합치기 전후 비교)
+  geo.userData.partStart = starts;
+  const f = list[0], o = new THREE.Mesh(geo, f.material);
+  o.name = f.name; o.userData = { ...f.userData }; o.castShadow = f.castShadow; o.receiveShadow = f.receiveShadow; o.visible = f.visible; o.renderOrder = f.renderOrder;
+  const at = parent.children.indexOf(f);
+  for (const m of list) { m.removeFromParent(); m.geometry.dispose(); }
+  parent.add(o);
+  if (at >= 0) { parent.children.splice(parent.children.indexOf(o), 1); parent.children.splice(Math.min(at, parent.children.length), 0, o); }
+  return o;
 }
 
 export type WallSeg = { id: string; a: [number, number]; b: [number, number]; t: number };

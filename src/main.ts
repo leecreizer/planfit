@@ -259,7 +259,7 @@ function rebuildRoom() {
   if (hg) ro.group.add(hg);
   const hd = houseDevices(d, () => stage.invalidate(true));          // 집 전체 설비의 실물 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)
   if (hd) ro.group.add(hd);
-  const hw = houseWardrobes(d, () => { paintDoors(); stage.reprobe(); stage.invalidate(true); });        // 안방 붙박이장 — 붙박이장 플래너의 장을 그대로(벽은 자동)
+  const hw = houseWardrobes(d, () => { paintDoors(); stage.reprobe(); stage.invalidate(true); });        // 방 붙박이장(침실 · 드레스룸마다) — 붙박이장 플래너의 장을 그대로(벽은 자동)
   if (hw) ro.group.add(hw);
   const hl = houseLampFx(d);           // 집 천장 조명 등기구 — 방마다 메인 · 복도 다운라이트(빛은 라이트맵에 굽는다)
   if (hl) ro.group.add(hl);
@@ -967,7 +967,13 @@ function livePlace(it: Item, wall: WallId, c: number) {
 }
 $('#fix-reset').addEventListener('click', () => { delete d.fix; changed({ keep: false, plan: true }); });
 plan.onIslandRotate = rotateIsland;
-plan.onSpace = (box) => { document.querySelectorAll('[data-view]').forEach((x) => x.classList.remove('on')); stage.frameSpace(box, d); };
+plan.onSpace = (box) => {
+  document.querySelectorAll('[data-view]').forEach((x) => x.classList.remove('on'));
+  // 집 모드 — 누른 방(평면도 onPickRoom 이 먼저 부른다)의 몸통(방 안 가장 큰 네모)으로 맞춘다. ㄱ자 거실처럼 복도 띠가 붙은 방은
+  //   둘레 상자 가운데가 몸통에서 벗어나 화면이 한쪽으로 쏠렸다(사용자 2026-11-25 「메인 공간의 가운데를 기준으로」)
+  const rm = d.house && pickedSpace ? stage.houseRooms().find((x) => x.id === pickedSpace) : null;
+  stage.frameSpace(rm?.main ? (rm.main.map((v) => v * 1000) as [number, number, number, number]) : box, d);
+};
 stage.getIsland = () => { const p = islandNow(); return p ? { x: p.x, z: p.z } : null; };
 stage.onDragIsland = moveIsland;
 
@@ -3413,50 +3419,48 @@ const applyWallCfg = () => { stage.setWallView({ exterior: wallCfg.exterior, wal
 lookPop.querySelectorAll<HTMLElement>('[data-wallshow]').forEach((b) => b.addEventListener('click', () => { const k = b.dataset.wallshow as 'exterior' | 'walls'; wallCfg[k] = !wallCfg[k]; applyWallCfg(); }));
 lookPop.querySelectorAll<HTMLElement>('[data-wallauto]').forEach((b) => b.addEventListener('click', () => { wallCfg.auto = b.dataset.wallauto as WallAuto; applyWallCfg(); }));
 applyWallCfg();
-// 현재 공간만 — 평면도에서 방을 눌러 공간을 고르고 평면도 머리 「현재 공간만」을 누르면 그 공간만 3D 로(다른 공간 숨김 · 카메라 쪽 벽 반투명).
-//   다시 누르면 집 전체. 사용자 2026-11-24 「공간 보기를 탑 메뉴에서 선택하지 말고 평면도에서 공간 선택해서 현재 공간만 보기 메뉴를 누르면 현재 공간만 3D 로」
-let pickedSpace: string | null = null;
+// 현재 공간만 — 평면도에서 방을 눌러 고르고 평면도 머리 「현재 공간만」을 누르면 그 방 하나만 3D 로(다른 방 숨김 · 카메라 쪽 벽 반투명).
+//   다시 누르면 집 전체. 사용자 2026-11-24 「평면도에서 공간 선택해서 현재 공간만 보기」 → 2026-11-25 「1번으로」(벽 없이 이어진 방도 누른 방만)
+let pickedSpace: string | null = null;   // 고른 방 id
 function renderSpaces() {
   // 방을 다시 지을 때마다 — 첫 짓기는 이 줄보다 먼저 돌 수 있어 요소를 직접 찾는다
-  const sps = stage.houseSpaces(), btn = $('#pz-space');
-  btn.hidden = !sps.length;
-  if (pickedSpace && !sps.some((x) => x.id === pickedSpace)) pickedSpace = null;
-  if (stage.wallView.space && !sps.some((x) => x.id === stage.wallView.space)) stage.setWallView({ space: null });
+  const rms = stage.houseRooms(), btn = $('#pz-space');
+  btn.hidden = !rms.length;
+  if (pickedSpace && !rms.some((x) => x.id === pickedSpace)) pickedSpace = null;
+  if (stage.wallView.space && !rms.some((x) => x.id === stage.wallView.space)) stage.setWallView({ space: null });
   btn.classList.toggle('on', !!stage.wallView.space);
 }
-const spaceOfRoom = (rid: string) => stage.houseSpaces().find((x) => (x as unknown as { rooms: string[] }).rooms.includes(rid)) ?? null;
-/** 3D 화면 가운데(궤도 중심)가 든 공간 */
-function spaceAtTarget() {
-  const t = stage.controls.target;
-  return stage.houseSpaces().find((x) => x.polys.some((pl) => { let c = false; for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) { const [xi, zi] = pl[i], [xj, zj] = pl[j]; if ((zi > t.z) !== (zj > t.z) && t.x < ((xj - xi) * (t.z - zi)) / (zj - zi) + xi) c = !c; } return c; })) ?? null;
-}
+const inPl = (pl: [number, number][], x: number, z: number) => { let c = false; for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) { const [xi, zi] = pl[i], [xj, zj] = pl[j]; if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) c = !c; } return c; };
+/** 3D 화면 가운데(궤도 중심)가 든 방 */
+const roomAtTarget = () => { const t = stage.controls.target; return stage.houseRooms().find((x) => inPl(x.poly, t.x, t.z)) ?? null; };
 function showSpace(id: string | null) {
   stage.setWallView({ space: id });
   $('#pz-space').classList.toggle('on', !!id);
-  const sp = stage.houseSpaces().find((x) => x.id === id);
-  if (!sp) return;
-  // 공간을 담는 시점 — 지금 보는 방향 그대로, 공간 둘레가 화면에 들어오게
-  const xs = sp.polys.flat().map((p) => p[0]), zs = sp.polys.flat().map((p) => p[1]);
-  const c = new THREE.Vector3((Math.min(...xs) + Math.max(...xs)) / 2, 1.0, (Math.min(...zs) + Math.max(...zs)) / 2);
-  const r = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2;
+  const rm = stage.houseRooms().find((x) => x.id === id);
+  if (!rm) return;
+  // 방을 담는 시점 — 지금 보는 방향 그대로. 가운데는 방 안 가장 큰 네모(몸통)의 가운데 — ㄱ자 거실의 복도처럼 한쪽에 붙은 띠는 가운데를 끌지 않는다.
+  //   크기는 몸통이 화면에 들어오게(붙은 띠는 화면 가장자리로)
+  const xs = rm.poly.map((p) => p[0]), zs = rm.poly.map((p) => p[1]);
+  const [x0, z0, x1, z1] = rm.main ?? [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
+  const c = new THREE.Vector3((x0 + x1) / 2, 1.0, (z0 + z1) / 2);
+  const r = Math.hypot(x1 - x0, z1 - z0) / 2;
   const dir = stage.camera.position.clone().sub(stage.controls.target).normalize();
   if (dir.y < 0.35) { dir.y = 0.35; dir.normalize(); }   // 너무 낮으면 벽 위로 내려다보게
   const dist = Math.max(3, r / Math.tan((stage.camera.fov * Math.PI) / 360) * 1.1);
   flyCam(c.clone().addScaledVector(dir, dist), c);
 }
 plan.onPickRoom = (rid) => {
-  const sp = spaceOfRoom(rid);
-  pickedSpace = sp?.id ?? null;
-  plan.spaceRooms = sp ? new Set((sp as unknown as { rooms: string[] }).rooms) : null;
+  pickedSpace = rid;
+  plan.spaceRooms = new Set([rid]);
   plan.render(d, current);
-  // 현재 공간만 보는 중이면 고른 공간으로 바로
-  if (stage.wallView.space && pickedSpace && pickedSpace !== stage.wallView.space) showSpace(pickedSpace);
+  // 현재 공간만 보는 중이면 고른 방으로 바로
+  if (stage.wallView.space && rid !== stage.wallView.space) showSpace(rid);
 };
 $('#pz-space').addEventListener('click', () => {
   if (stage.wallView.space) { showSpace(null); return; }
-  const id = pickedSpace ?? spaceAtTarget()?.id ?? null;
-  if (!id) { say('평면도에서 볼 공간(방)을 눌러 고른 뒤 누르세요'); setTimeout(() => say(null), 3000); return; }
-  if (!pickedSpace) { pickedSpace = id; const sp = stage.houseSpaces().find((x) => x.id === id); plan.spaceRooms = sp ? new Set((sp as unknown as { rooms: string[] }).rooms) : null; plan.render(d, current); }
+  const id = pickedSpace ?? roomAtTarget()?.id ?? null;
+  if (!id) { say('평면도에서 볼 방을 눌러 고른 뒤 누르세요'); setTimeout(() => say(null), 3000); return; }
+  if (!pickedSpace) { pickedSpace = id; plan.spaceRooms = new Set([id]); plan.render(d, current); }
   showSpace(id);
 });
 renderPop.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => b.addEventListener('click', async () => {
