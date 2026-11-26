@@ -59,8 +59,8 @@ export const FILL_MAX = 150, FILL_MIN = 30;
  *     나머지로 돌려준다(부르는 쪽이 벽 끝 휠라를 만든다)
  *  ② 남으면 장 하나를 배치 규칙 순서(byPriority — 줄일 때 여닫이 → 조리 → 서랍 → 싱크 · 쿡탑, 키울 때 반대, 식세는 늘 마지막)로 다른 정규격 폭으로 —
  *     남는 차이를 휠라가 다시 받을 수 있는 폭 중 바뀌는 폭이 가장 작은 것. 하나로 안 되면 두 장 조합
- *  ③ 그래도 안 맞으면 마지막으로 규칙 순서대로 비규격 범위(info.range)에서. 돌려줌 = 새 폭 · 못 받은 나머지 */
-export function planWidths(near: Item[], rem: number, info: (x: Item) => { fill: boolean; std: number[]; range: [number, number] | null }, endFill: [number, number] | null = null): { plan: Map<Item, number>; rem: number } {
+ *  ③ 그래도 안 맞으면 마지막으로 규칙 순서대로 비규격 범위(info.range)에서 — 비규격이 되는 장(info.free)만. 돌려줌 = 새 폭 · 못 받은 나머지 */
+export function planWidths(near: Item[], rem: number, info: (x: Item) => { fill: boolean; std: number[]; range: [number, number] | null; free?: boolean }, endFill: [number, number] | null = null): { plan: Map<Item, number>; rem: number } {
   const plan = new Map<Item, number>(), cur = (x: Item) => plan.get(x) ?? x.w;
   const fills = near.filter((x) => info(x).fill), cabs = near.filter((x) => !info(x).fill && info(x).range);
   const fr = (x: Item) => info(x).range ?? [FILL_MIN, FILL_MAX];
@@ -85,7 +85,7 @@ export function planWidths(near: Item[], rem: number, info: (x: Item) => { fill:
     if (pick) { rem -= pick[0] - cur(a) + pick[1] - cur(b); plan.set(a, pick[0]); plan.set(b, pick[1]); absorb(); return { plan, rem }; }
   }
   // ③ 비규격 — 규칙 순서대로 범위 안에서(벽 끝 새 휠라 몫은 남긴다)
-  for (const x of order) { if (!rem) break; const [lo, hi] = info(x).range!, nw = Math.max(lo, Math.min(hi, cur(x) + rem)); if (nw !== cur(x)) { rem -= nw - cur(x); plan.set(x, nw); } }
+  for (const x of order) { if (!rem) break; if (info(x).free === false) continue; const [lo, hi] = info(x).range!, nw = Math.max(lo, Math.min(hi, cur(x) + rem)); if (nw !== cur(x)) { rem -= nw - cur(x); plan.set(x, nw); } }
   absorb();
   return { plan, rem };
 }

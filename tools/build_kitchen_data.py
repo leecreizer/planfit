@@ -174,12 +174,15 @@ def main():
                 'key': key, 'kind': kind, 'label': label, 'series': series, 'obs': obs, 'name': name_of(it),
                 'W': var_options(ed, 'W'), 'D': float(ins.get('D') or 0), 'H': float(ins.get('H') or 0),
                 # 비규격 폭 범위 — 원본 W_MIN · W_MAX (STD_YN=true · NSTD_W 로 계산)
-                'wmin': num(ins.get('W_MIN')), 'wmax': num(ins.get('W_MAX')), 'nstd': any(i['paramName'] == 'NSTD_W' for i in ed['inputs']),
+                #   STD_YN 변수 종류(paramTypeId)가 6(고정 값 — 설계자가 못 바꿈)이면 비규격이 안 되는 장이다. 0 이면 켜고 끌 수 있다.
+                #   예전엔 NSTD_W 변수가 있기만 하면 비규격으로 봐서, 고정 900 인 EO T 폴딩카페장이 150~600 비규격으로 열려 있었다(사용자 2026-11-26)
+                'wmin': num(ins.get('W_MIN')), 'wmax': num(ins.get('W_MAX')),
+                'nstd': any(i['paramName'] == 'NSTD_W' for i in ed['inputs']) and any(i['paramName'] == 'STD_YN' and i.get('paramTypeId') != 6 for i in ed['inputs']),
                 'doorVar': DOOR_VAR.get(series) if any(i['paramName'] == DOOR_VAR.get(series) for i in ed['inputs']) else None,
             })
             # 원본 비규격 범위가 자기 규격 폭을 담지 못하면(예: KB 망장 W 200 · W_MIN 300) 잔재로 보고 쓰지 않는다
             m = modules[-1]; wo = [float(x) for x in (m['W'] or {}).get('options', [])]
-            if wo and m['wmin'] and m['wmax'] and not any(m['wmin'] <= x <= m['wmax'] for x in wo):
+            if not m['nstd'] or (wo and m['wmin'] and m['wmax'] and not any(m['wmin'] <= x <= m['wmax'] for x in wo)):
                 m['wmin'] = m['wmax'] = None; m['nstd'] = False
             roots.append(obs)
 

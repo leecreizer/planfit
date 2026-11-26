@@ -155,6 +155,29 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   const segs = h.walls.map((w) => ({ id: w.id, a: [(w.a[0] - at.x) * S, (w.a[1] - at.z) * S] as [number, number], b: [(w.b[0] - at.x) * S, (w.b[1] - at.z) * S] as [number, number], t: w.t * S }));
   g.userData.wallSegs = segs;
   const segOf = (x: number, z: number) => nearestSeg(segs, x, z)?.id ?? '';
+  // 벽 윗면 칸 — 벽 덩어리는 격자 칸(네모)으로 짜여 있다. 칸마다 벽 마디를 하나 정하고, 윗면 · 옆면 · 이음 면을 모두 그 칸 기준으로 나눈다.
+  //   예전엔 윗면을 삼각형마다, 옆면을 면마다 따로 가장 가까운 마디에 붙여, 벽 하나를 숨기면 모서리 칸의 삼각형 반쪽 · 옆면 한 장이 남았다
+  //   (사용자 2026-11-26 「벽이 카메라에 컬링되는데 벽두께 검은 부분들이 삼각형으로 형태가 남는게 안이뻐 다 4각형태로」)
+  type CapCell = { x0: number; x1: number; z0: number; z1: number; seg: string };
+  const capCells: CapCell[] = [];
+  let capY = H * S;
+  {
+    const v = new THREE.Vector3();
+    for (const c of g.children) {
+      const m = c as THREE.Mesh;
+      if (!m.isMesh || m.userData.house !== 'wall-top' || m.geometry.index) continue;
+      const pos = m.geometry.getAttribute('position');
+      if (pos.count % 6) continue;
+      m.updateMatrix();
+      for (let q = 0; q + 5 < pos.count; q += 6) {
+        let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+        for (let k = 0; k < 6; k++) { v.fromBufferAttribute(pos, q + k).applyMatrix4(m.matrix); x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); z0 = Math.min(z0, v.z); z1 = Math.max(z1, v.z); capY = v.y; }
+        capCells.push({ x0, x1, z0, z1, seg: segOf((x0 + x1) / 2, (z0 + z1) / 2) });
+      }
+    }
+  }
+  /** 그 자리 칸의 벽 마디(칸이 없으면 가장 가까운 마디) */
+  const segIn = (x: number, z: number) => { for (const c of capCells) if (x > c.x0 - 1e-4 && x < c.x1 + 1e-4 && z > c.z0 - 1e-4 && z < c.z1 + 1e-4) return c.seg; return segOf(x, z); };
   for (const c of [...g.children]) {
     const m = c as THREE.Mesh, tag = m.userData.house as string | undefined, rid = m.userData.houseRoom as string | undefined;
     if (!m.isMesh) continue;
@@ -171,7 +194,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       continue;
     }
     if (tag === 'floor') { m.name = 'house-base'; continue; }
-    if (tag === 'wall-top') { splitBySeg(m, 'house-cap', segOf); continue; }
+    if (tag === 'wall-top') { splitBySeg(m, 'house-cap', segIn, !m.geometry.index && m.geometry.getAttribute('position').count % 6 === 0); continue; }
     if (tag === 'blocked' || (tag === 'wall' && m.geometry.type !== 'BufferGeometry')) { m.name = 'house-solid'; continue; }
     if (tag !== 'wall') continue;
     // 벽 몸통(집 전체가 한 덩어리 — 축에 맞는 네모 면, 면마다 꼭짓점 6개) → 면이 보는 방별로 나눈다
@@ -193,7 +216,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
         const tx = -nz, tz = nx;
         for (const [a, b] of [[0.3, 0], [0.15, 0.3], [0.15, -0.3], [0.45, 0]]) { rm = roomAt(cx + nx * a + tx * b, cz + nz * a + tz * b); if (rm) break; }
       }
-      const key = (rm?.id ?? '') + '|' + segOf(cx, cz);
+      const key = (rm?.id ?? '') + '|' + segIn(cx - nx * 0.003, cz - nz * 0.003);   // 면이 붙은 칸(면에서 벽 안쪽으로 3mm)의 마디
       let b = parts.get(key); if (!b) parts.set(key, b = { p: [], n: [] });
       for (let k = 0; k < 6; k++) { b.p.push(pos.getX(q + k), pos.getY(q + k), pos.getZ(q + k)); b.n.push(nx, ny, nz); }
     }
@@ -219,6 +242,30 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       g.add(w);
     }
     m.removeFromParent(); m.geometry.dispose();
+  }
+  // 이음 면 — 마디가 다른 칸끼리 맞닿은 변에 세운 면(바닥 ~ 벽 윗선). 한쪽 벽만 숨겼을 때 남은 벽의 잘린 끝을 막는다(scene — 두 마디 가운데 하나만 보일 때 보임).
+  //   없으면 잘린 끝으로 벽 속(빈 상자)이 들여다보인다
+  {
+    const edges = new Map<string, CapCell[]>();
+    for (const c of capCells) for (const e of [[c.x0, c.z0, c.x1, c.z0], [c.x0, c.z1, c.x1, c.z1], [c.x0, c.z0, c.x0, c.z1], [c.x1, c.z0, c.x1, c.z1]]) {
+      const k = e.map((v) => Math.round(v * 1000)).join(',');
+      let l = edges.get(k); if (!l) edges.set(k, l = []); l.push(c);
+    }
+    const by = new Map<string, number[]>();
+    for (const [k, cs] of edges) {
+      if (cs.length !== 2 || !cs[0].seg || !cs[1].seg || cs[0].seg === cs[1].seg) continue;
+      const [ax, az, bx, bz] = k.split(',').map((v) => +v / 1000), key = [cs[0].seg, cs[1].seg].sort().join('|');
+      let p = by.get(key); if (!p) by.set(key, p = []);
+      p.push(ax, 0, az, bx, 0, bz, bx, capY, bz, ax, 0, az, bx, capY, bz, ax, capY, az);
+    }
+    const endMat = new THREE.MeshStandardMaterial({ color: PAINT, roughness: 0.92, side: THREE.DoubleSide });
+    for (const [key, p] of by) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(p.length / 3 * 2), 2)); geo.computeVertexNormals();
+      const e = new THREE.Mesh(geo, endMat);
+      e.name = 'house-end'; e.userData.houseWall = key.split('|'); e.castShadow = false; e.receiveShadow = true; e.visible = false;
+      g.add(e);
+    }
   }
   // 문 · 창 — 가운데가 든 벽 마디
   for (const c of g.children) if (/^house-(door|window|entry-door)$/.test(c.name)) { const b = new THREE.Box3().setFromObject(c).getCenter(new THREE.Vector3()); const sg = segOf(b.x, b.z); if (sg) c.userData.houseWall = sg; }
@@ -358,6 +405,57 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
 
 /** 시험용 — ?nomerge 이면 합치지 않는다(합치기 전 모습 · 성능과 비교) */
 const NO_MERGE = typeof location !== 'undefined' && new URLSearchParams(location.search).has('nomerge');
+/* ───────── 방 안에서 보이는 방 — 방 안에서 볼 때 벽과 닫힌 문 너머의 방은 보이지 않는다. 그런 방은 화면에서 빼서 그리기 호출 · 삼각형을 줄인다
+ *  (사용자 2026-11-25 「저사양에서의 최대성능 60프레임」 — 거실 안에서 봐도 침실 붙박이장 57만 삼각형까지 그리고 있었다).
+ *  이어진 방 = 벽 없이 이어진 방(같은 묶음 lmGroup) · 창 · 유리(투명 재질)가 든 문 · 문짝이 없거나 열려 있는 문 · 낮은 벽으로 맞닿은 방. 닫힌 문짝 너머는 끊긴다.
+ *  이어진 방은 그 너머로도 이어서(창 너머 발코니, 그 발코니의 다른 창 너머 방) 모두 「보일 수 있는 방」으로 친다 — 놓치는 것보다 더 그리는 쪽으로 ───────── */
+const seeGraphs = new WeakMap<THREE.Object3D, Map<string, Set<string>>>();
+export function roomsSeenFrom(house: THREE.Object3D, roomId: string): Set<string> {
+  let g = seeGraphs.get(house);
+  if (!g) seeGraphs.set(house, g = buildSeeGraph(house));
+  const seen = new Set([roomId]), q = [roomId];
+  while (q.length) for (const n of g.get(q.pop()!) ?? []) if (!seen.has(n)) { seen.add(n); q.push(n); }
+  return seen;
+}
+function buildSeeGraph(house: THREE.Object3D): Map<string, Set<string>> {
+  const g = new Map<string, Set<string>>();
+  const link = (a?: string, b?: string) => { if (!a || !b || a === b) return; for (const [x, y] of [[a, b], [b, a]]) { let s = g.get(x); if (!s) g.set(x, s = new Set()); s.add(y); } };
+  const rooms = (house.userData.rooms ?? []) as { id: string; poly: [number, number][] }[];
+  const segs = (house.userData.wallSegs ?? []) as WallSeg[];
+  const inP = (pl: [number, number][], x: number, z: number) => { let c = false; for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) { const [xi, zi] = pl[i], [xj, zj] = pl[j]; if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) c = !c; } return c; };
+  const roomAt = (x: number, z: number) => rooms.find((r) => inP(r.poly, x, z))?.id;
+  // 벽 없이 이어진 방 — 방 바닥에 적어 둔 묶음(lmGroup)
+  const byGroup = new Map<string, string[]>();
+  for (const c of house.children) if (c.name === 'house-floor' && c.userData.houseRoom) { const k = String(c.userData.lmGroup ?? c.userData.houseRoom); let l = byGroup.get(k); if (!l) byGroup.set(k, l = []); l.push(c.userData.houseRoom as string); }
+  for (const l of byGroup.values()) for (const a of l) link(l[0], a);
+  house.updateMatrixWorld(true);
+  const box = new THREE.Box3(), ctr = new THREE.Vector3(), sz = new THREE.Vector3();
+  /** 그 자리 양쪽 방을 잇는다 — n = 벽을 가로지르는 방향, half = 벽 두께 절반 */
+  const across = (nx: number, nz: number, half: number) => link(roomAt(ctr.x + nx * (half + 0.25), ctr.z + nz * (half + 0.25)), roomAt(ctr.x - nx * (half + 0.25), ctr.z - nz * (half + 0.25)));
+  for (const c of house.children) {
+    if (c.name === 'house-lowwall') {   // 낮은 벽 — 너머가 보인다. 얇은 쪽이 가로지르는 방향
+      box.setFromObject(c); if (box.isEmpty()) continue; box.getCenter(ctr); box.getSize(sz);
+      if (sz.x < sz.z) across(1, 0, sz.x / 2); else across(0, 1, sz.z / 2);
+      continue;
+    }
+    if (!/^house-(door|window|entry-door)$/.test(c.name)) continue;
+    box.setFromObject(c); if (box.isEmpty()) continue; box.getCenter(ctr);
+    const sid = [c.userData.houseWall as string | string[] | undefined].flat()[0];
+    const sg = (sid ? segs.find((x) => x.id === sid) : undefined) ?? nearestSeg(segs, ctr.x, ctr.z);
+    if (!sg) continue;
+    const dx = sg.b[0] - sg.a[0], dz = sg.b[1] - sg.a[1], L = Math.hypot(dx, dz) || 1e-9, nx = -dz / L, nz = dx / L;
+    // 너머가 보이는가 — 창, 투명한 재질(유리)이 든 문, 문짝이 없거나 벽에서 벗어나게 열린 문
+    let through = c.name === 'house-window', leaf = false;
+    if (!through) c.traverse((o) => {
+      const m = o as THREE.Mesh; if (!m.isMesh) return;
+      for (const mt of [m.material].flat() as (THREE.MeshPhysicalMaterial | undefined)[]) if (mt && ((mt.transparent && mt.opacity < 0.95) || (mt.transmission ?? 0) > 0)) through = true;
+      if (/leaf/.test(m.name)) { leaf = true; const b = new THREE.Box3().setFromObject(m).getSize(sz); if (Math.abs(nx) * b.x + Math.abs(nz) * b.z > 0.25) through = true; }
+    });
+    if (through || !leaf) across(nx, nz, sg.t / 2);
+  }
+  return g;
+}
+
 /** 합친 사본(house-merged) ↔ 벽 조각. userData 에 두지 않는다 — 물체를 복제하면 userData 를 JSON 으로 옮겨 서로 가리키는 값에서 죽는다 */
 const partsOf = new WeakMap<THREE.Mesh, { m: THREE.Mesh; y: number; sy: number }[]>();
 const viewOf = new WeakMap<THREE.Object3D, THREE.Mesh>();
@@ -446,15 +544,18 @@ export function nearestSeg(segs: WallSeg[], x: number, z: number, max = 0.5): Wa
   return best;
 }
 /** 메시를 삼각형 가운데가 든 벽 마디별로 나눈다(벽 윗면) — 같은 재질 · 이름, userData.houseWall */
-function splitBySeg(m: THREE.Mesh, name: string, segOf: (x: number, z: number) => string) {
+function splitBySeg(m: THREE.Mesh, name: string, segOf: (x: number, z: number) => string, quads = false) {
   const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
   const pos = src.getAttribute('position'), nor = src.getAttribute('normal');
   const parts = new Map<string, { p: number[]; n: number[] }>();
-  for (let i = 0; i + 2 < pos.count; i += 3) {
-    const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3, cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-    const k = segOf(cx, cz);
+  // quads — 네모 한 장(삼각형 둘 · 꼭짓점 6개)씩 같은 마디로. 삼각형마다 나누면 모서리 네모의 반쪽이 옆 마디로 가서, 벽 하나를 숨기면 세모가 남는다
+  const step = quads ? 6 : 3;
+  for (let i = 0; i + step - 1 < pos.count; i += step) {
+    let cx = 0, cz = 0;
+    for (let j = 0; j < step; j++) { cx += pos.getX(i + j); cz += pos.getZ(i + j); }
+    const k = segOf(cx / step, cz / step);
     let b = parts.get(k); if (!b) parts.set(k, b = { p: [], n: [] });
-    for (let j = 0; j < 3; j++) { b.p.push(pos.getX(i + j), pos.getY(i + j), pos.getZ(i + j)); if (nor) b.n.push(nor.getX(i + j), nor.getY(i + j), nor.getZ(i + j)); }
+    for (let j = 0; j < step; j++) { b.p.push(pos.getX(i + j), pos.getY(i + j), pos.getZ(i + j)); if (nor) b.n.push(nor.getX(i + j), nor.getY(i + j), nor.getZ(i + j)); }
   }
   m.updateMatrix();
   for (const [k, b] of parts) {

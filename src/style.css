@@ -71,6 +71,11 @@ input { font: inherit; }
 .p-tri { fill: rgba(47,107,255,.06); stroke: var(--blue); stroke-width: 18; stroke-dasharray: 80 60; }
 .p-sym { stroke: #fff; stroke-width: 20; }
 .p-cab { cursor: pointer; } .p-cab.picked, .p-upper.picked { stroke: #2f6bff; stroke-width: 40; }
+/* 고른 장 문 열기 — 고른 장 위에 떠서 카메라를 따라간다. 켜진(그 장이 열린) 동안만 검게 */
+#sel-door { position: absolute; left: 0; top: 0; z-index: 6; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line); background: #fff; color: #222; display: grid; place-items: center; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.18); transform: translate(-50%, -100%); }
+#sel-door[hidden] { display: none; }
+#sel-door:hover { border-color: #111; }
+#sel-door.on { background: #111; color: #fff; border-color: #111; }
 #item-info { position: absolute; left: calc(16px + var(--plan-off, 0px)); top: 16px; width: 280px; background: #fff; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.16); padding: 12px 14px; z-index: 7; font-size: 13px; }
 #item-info[hidden] { display: none; }
 #item-info .ii-head { display: flex; align-items: baseline; gap: 8px; }

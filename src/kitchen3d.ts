@@ -496,8 +496,8 @@ export async function buildKitchen(c: Candidate, d: Design, cat: KitchenCatalog,
     if (it.key === 'hood') g.add(hoodUnit(Math.min(it.w, applianceOf('hood', d.appliance?.hood)?.size?.[0] ?? it.w), y, b.frame.max.z - b.frame.min.z || 340, it.w));
     g.userData.gaps = b.gaps.map(([a, c]) => [a + y, c + y]);
     doors.push(...b.doors);
-    // 카페장 · 폴딩장 류 중 원본에 도어개폐율(DROP) 변수가 없는 것(키친바흐 카페장 = 리프트업 · 폴딩 상부장 = 플랩 · 폴딩)은 문짝을 늘 연 채로 —
-    // 도어개폐율이 있는 것(유로 카페장 · 포켓 폴딩장)은 main 이 DROP 100 으로 접어 넣는다(사용자 2026-11-11 「카페장과 폴딩장 류는 도어가 기본적으로 열려있고 접혀서 안으로」)
+    // 카페장 · 폴딩장 류 중 원본에 도어개폐율(DROP) 변수가 없는 것(키친바흐 카페장 = 리프트업 · 폴딩 상부장 = 플랩 · 폴딩)은 문짝을 돌려 여닫는다(문 열기 단추) —
+    // 도어개폐율이 있는 것(유로 카페장 · 폴딩장)은 main 이 단추 상태로 DROP 0 · 100 을 넣어 다시 계산한다
     //   여는 방향은 안쪽 — 문짝을 장 안으로 90° 돌려 옆판(플랩은 윗 · 아랫판) 안쪽에 붙이고 뒤판 쪽으로 밀어 넣는다(포켓에 들어간 모습).
     //   문짝이 장 깊이보다 길어 안에 안 들어가면 밖으로 연 채로 둔다
     if (it.key === 'wallFold' || (it.key === 'cafeTall' && !m.doorVar)) {
@@ -509,8 +509,8 @@ export async function buildKitchen(c: Candidate, d: Design, cat: KitchenCatalog,
       };
       for (const dp of b.doors) {
         if (dp.kind === 'drawer') continue;
-        // 폴딩 상부장은 「문 열기」 단추를 따른다 — 열면 접혀 올라가고 닫으면 닫힌다(사용자 2026-11-11 「폴딩 상부장도 문 열면 열리고 닫으면 닫게해」). 카페장만 늘 연 채
-        if (it.key !== 'wallFold') dp.always = true;
+        // 폴딩 상부장 · 카페장 모두 「문 열기」 단추를 따른다 — 열면 접혀 들어가고 닫으면 닫힌다
+        //   (2026-11-11 「폴딩 상부장도 문 열면 열리고 닫으면 닫게해」 · 2026-11-26 「폴딩장들은 … 열고 닫기가 가능하게 … 버튼에 의해서」 — 예전엔 카페장만 늘 연 채)
         const bb = boxOf(dp);
         // 원본 회전축은 문 앞면보다 앞에 있기도 하다(KB 카페장 41) — 돌린 뒤 문짝 상자(rb)를 구해 그 상자를 옆판 안쪽 · 뒤판 앞에 맞춘다
         const inward = -dp.amt, SIDE = 20, BACK = 20, depth = b.frame.max.z - b.frame.min.z;

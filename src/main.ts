@@ -269,6 +269,18 @@ function rebuildRoom() {
   plan.render(d, current);
 }
 const FOLD_KEYS = new Set(['cafeTall', 'foldTall']);
+let doorsT = 0, doorsTo = 0, doorsAt = 0;
+/** 골라서 연 것 — 부엌 장(Item) · 붙박이장('w:방id'). 전부 열기(doorsT)와 둘 중 큰 쪽만큼 열린다 */
+const doorSel = new Map<Item | string, { t: number; to: number }>();
+/** 폴딩 문(원본 도어개폐율 DROP)을 열어 둘 장인가 — 문 열기 단추를 따른다(전부 · 고른 장).
+ *  예전엔 늘 DROP 100(접어 넣은 채)이었다(사용자 2026-11-26 「폴딩장들은 도어가 열려있는 상태로 배치되는데 열고 닫기가 가능하게 만들고 버튼에 의해서 기능이 동작하게해」) */
+const foldOpen = (it: Item) => Math.max(doorsTo, doorSel.get(it)?.to ?? 0) > 0;
+/** 지어 둔 폴딩 문 상태(장 → 열림) — 단추 상태와 다르면 다시 계산한다(DROP 은 원본 변수라 문짝을 돌려서는 못 접는다) */
+const foldBuilt = new Map<Item, boolean>();
+function foldSync() {
+  if (!current) return;
+  if (current.items.some((it) => FOLD_KEYS.has(it.key) && foldBuilt.get(it) !== foldOpen(it))) void rebuildKitchen();
+}
 /** 같은 벽 · 같은 높이대 장끼리 겹친 쌍 수(냉장고 윗장 ↔ 키큰장 · 선반 빼고) */
 function overlapCount(c: Candidate | null): number {
   if (!c) return 0;
@@ -337,10 +349,14 @@ async function rebuildKitchen() {
   }
   const t0 = performance.now();
   say('부엌장 원본 계산 중…');
-  // 폴딩 카페장 · 포켓 폴딩장 — 문은 원본 변수 「도어개폐율」(DROP)로 접혀 포켓에 들어간다. 늘 열어 접어 넣은 모습(사용자 2026-11-11 「카페장과 폴딩장 류는 도어가 기본적으로
-  // 열려있고 접혀서 안으로 들어가있는 도어 표현」 — 예전엔 문 열기 단추를 따라 닫혀 있었다. 원본 기본도 100). 도어개폐율이 없는 장(키친바흐 카페장 · 폴딩 상부장)은 kitchen3d 가 문을 늘 연다
-  for (const it of current.items) if (FOLD_KEYS.has(it.key)) it.ov = { ...(it.ov ?? {}), DROP: '100' };
-  const k = await buildKitchen(current, d, cat, grade(), d.door, (n, all) => { if (token === buildToken) say(`부엌장 원본 계산 중… ${n}/${all}`); });
+  // 폴딩 카페장 · 폴딩장 — 문은 원본 변수 「도어개폐율」(DROP)로 접혀 포켓에 들어간다. 문 열기 단추(전부 · 고른 장)를 따라 열면 100(접어 넣음) · 닫으면 0.
+  //   (2026-11-11 엔 늘 연 채였다 → 2026-11-26 「열고 닫기가 가능하게 만들고 버튼에 의해서 기능이 동작하게해」). DROP 은 계산할 때만 넣고 설계에는 남기지 않는다(되돌리기 단계가 안 생기게)
+  //   도어개폐율이 없는 장(키친바흐 카페장 · 폴딩 상부장)은 kitchen3d 가 문짝을 돌려 같은 단추로 여닫는다
+  const folds = current.items.filter((it) => FOLD_KEYS.has(it.key));
+  for (const it of folds) { const o = foldOpen(it); it.ov = { ...(it.ov ?? {}), DROP: o ? '100' : '0' }; foldBuilt.set(it, o); }
+  const k = await buildKitchen(current, d, cat, grade(), d.door, (n, all) => { if (token === buildToken) say(`부엌장 원본 계산 중… ${n}/${all}`); }).finally(() => {
+    for (const it of folds) { if (!it.ov) continue; delete it.ov.DROP; if (!Object.keys(it.ov).length) it.ov = undefined; }
+  });
   // 식탁 · 의자 — 부엌 묶음에 같이(벽 숨김과 무관하게 늘 보임)
   k.group.add(await buildDining(d));
   if (token !== buildToken) return;
@@ -1687,9 +1703,12 @@ function widthOptions(it: Item): number[] {
   if (/fill/.test(it.key)) return [50, 75, 100, 150];
   return widthsOf(modOf(it));
 }
-/** 직접 입력 범위 — 원본 비규격 W_MIN ~ W_MAX (없으면 규격 폭 최소 ~ 최대) */
+/** 비규격 폭이 되는 장인가 — 원본 「비규격 유무」(STD_YN)를 설계자가 바꿀 수 있는 장(nstd)과 휠라만.
+ *  아닌 장(EO T 폴딩카페장 900 · KB 식세 · 오븐장 등)은 원본 규격 폭만 쓴다(사용자 2026-11-26 「비규격 값이 변경 가능한지 고정인지에 따라서 …」) */
+const freeW = (it: Item) => /fill/.test(it.key) || !!modOf(it)?.nstd;
+/** 직접 입력 · 자동 조절 범위 — 원본 비규격 W_MIN ~ W_MAX. 비규격이 안 되는 장은 null(규격 폭 목록에서 고르기만) */
 function widthRange(it: Item): [number, number] | null {
-  if (fixedW(it)) return null;
+  if (fixedW(it) || !freeW(it)) return null;
   const m = modOf(it), o = widthOptions(it);
   if (/fill/.test(it.key)) return [FILL_MIN, FILL_MAX];   // 휠라 30 ~ 150 — 원본 모델이 30 미만이면 깨진다
   let lo = m?.nstd && m.wmin ? m.wmin : Math.min(...o);
@@ -1731,7 +1750,7 @@ function pick(it: Item | null) {
   delete box.dataset.op;
   box.classList.remove('previewing');
   if (it && selectedOp) { selectedOp = null; plan.selected = null; stage.setDims(null); }
-  if (!it) { box.hidden = true; return; }
+  if (!it) { box.hidden = true; paintDoorBtn(); return; }
   const sc = swapCards(it);
   const m = it.key === 'fridge' || it.key === 'fixFill' ? undefined : modOf(it);
   // 냉장고장 — 고른 종류로 제목 · 설명(삼성 비스포크 스타일 직접 모델링)
@@ -1745,9 +1764,9 @@ function pick(it: Item | null) {
     <div class="ii-head"><b>${label}</b><button title="닫기">×</button></div>
     <div class="ii-model">${fsp ? `삼성 비스포크 스타일 · 기기 폭 ${fsp.unitW}${fsp.n > 1 ? ` × ${fsp.n}대` : ''} · 깊이 ${fsp.d} · 높이 ${fsp.h}` : m ? `원본 ${m.name}` : '상품 모델'}${door ? ` · 도어 ${door}` : ''}${it.wall != null ? ` · ${wallName(d.openWall, it.wall)}` : it.tag === 'island' || it.tag === 'fix' ? ' · 아일랜드' : ''}</div>
     <div class="ii-size"><div><small>폭 W</small><b>${it.w}</b></div><div><small>깊이 D</small><b>${Math.round(D)}</b></div><div><small>높이 H</small><b>${Math.round(H)}</b></div></div>
-    ${rng ? `<div class="ii-w">폭 <span class="ii-wpick"><input type="number" step="10" value="${it.w}" min="${rng[0]}" max="${rng[1]}" title="눌러서 원본 규격 폭 고르기 · 직접 입력도 됨">
-      <span class="ii-wlist" hidden>${opts.map((w) => `<button data-w="${w}" class="${w === it.w ? 'on' : ''}">${w}</button>`).join('')}</span></span><small>${rng[0]}~${rng[1]}${modOf(it)?.nstd ? ' · 규격 밖은 비규격' : ''}</small></div>
-    <div class="ii-note">${it.ov?.STD_YN ? '지금 비규격 폭 · ' : ''}바뀐 폭만큼 옆 장 · 휠라가 줄거나 늘어납니다 (자동 배치를 다시 하면 지워짐)</div>` : `<div class="ii-note">${it.tag === 'ep' ? 'EP 는 20 고정' : '이 장은 폭을 바꾸지 않습니다'}</div>`}
+    ${rng || opts.length > 1 ? `<div class="ii-w">폭 <span class="ii-wpick"><input type="number" step="10" value="${it.w}"${rng ? ` min="${rng[0]}" max="${rng[1]}"` : ''} title="${rng ? '눌러서 원본 규격 폭 고르기 · 직접 입력도 됨' : '원본 규격 폭에서 고르기 — 이 장은 비규격이 안 됩니다'}">
+      <span class="ii-wlist" hidden>${opts.map((w) => `<button data-w="${w}" class="${w === it.w ? 'on' : ''}">${w}</button>`).join('')}</span></span><small>${rng ? `${rng[0]}~${rng[1]}${modOf(it)?.nstd ? ' · 규격 밖은 비규격' : ''}` : `규격 폭만 (${opts.join(' · ')})`}</small></div>
+    <div class="ii-note">${it.ov?.STD_YN ? '지금 비규격 폭 · ' : ''}바뀐 폭만큼 옆 장 · 휠라가 줄거나 늘어납니다 (자동 배치를 다시 하면 지워짐)</div>` : `<div class="ii-note">${it.tag === 'ep' ? 'EP 는 20 고정' : !fixedW(it) && opts.length === 1 ? `규격 ${opts[0]} 고정 — 이 장은 비규격이 안 됩니다` : '이 장은 폭을 바꾸지 않습니다'}</div>`}
     ${slotMovable(it) ? `<div class="ii-row"><label>위치 (줄 시작 쪽 벽에서)<input data-pos type="number" step="10" value="${Math.round(it.t)}"></label><label>&nbsp;<span class="ii-hint">옆 휠라가 먼저, 넘치면 옆 장이 100 단위로</span></label></div>` : ''}
     ${cornerRow(it)}
     ${swapRow(it, sc)}
@@ -1854,8 +1873,9 @@ function pick(it: Item | null) {
     if (nf) pick(nf);
   });
   const apply = (w: number) => {
-    // 직접 입력은 원본 최소 ~ 최대 범위 안으로
+    // 직접 입력은 원본 최소 ~ 최대 범위 안으로. 비규격이 안 되는 장은 가장 가까운 규격 폭으로
     if (rng) w = Math.max(rng[0], Math.min(rng[1], Math.round(w / 10) * 10));
+    else if (opts.length) w = opts.reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a), opts[0]);
     const err = resizeItem(it, w, true);
     if (err) { movedTo = null; const n = box.querySelector('.ii-note')!; n.textContent = err; n.classList.add('err'); return; }
     adoptIslandCfg();   // 아일랜드 길이가 바뀌었으면 설계에(그 장은 새 장 — movedTo)
@@ -1871,6 +1891,7 @@ function pick(it: Item | null) {
     winp.addEventListener('keydown', (e) => { if (e.key === 'Enter') winp.blur(); });
     wl.querySelectorAll<HTMLElement>('[data-w]').forEach((b) => b.addEventListener('mousedown', (e) => { e.preventDefault(); wl.hidden = true; apply(Number(b.dataset.w)); }));
   }
+  paintDoorBtn();   // 고른 장 위 문 단추(코드로 고를 때도 — 평면도 · 목록)
 }
 /** 장 교체 후보 — 같은 층(하부 · 상부 · 키큰)의 일반 장과 휠라(장 ↔ 휠라, 휠라 50 ↔ 75 — 사용자 지시 2026-11-06).
  *  싱크 · 쿡탑 · 후드 · 코너 · EP · 냉장고는 자리 기능이라 교체하지 않는다 */
@@ -2778,6 +2799,8 @@ function resizeItem(it: Item, w: number, islandLen = false): string | null {
   if (!current) return '배치안이 없습니다';
   const delta = w - it.w;
   if (!delta) return null;
+  // 비규격이 안 되는 장(원본 STD_YN 고정)은 규격 폭으로만 — 끌기 · 입력 · 교체 어느 길로 와도(빼기의 0 은 그대로)
+  if (w > 0 && !fixedW(it) && !freeW(it)) { const o = widthOptions(it); if (o.length && !o.includes(w)) return `이 장은 규격 폭(${o.join(' · ')})만 됩니다 — 비규격이 안 되는 장`; }
   // 같은 줄에 빈틈없이 이어진 장들(EP · 코너장 · 냉장고 윗장 제외) — 나머지가 -delta 를 나눠 받는다
   // 코너장 자신을 바꿀 때는 그 코너장도 줄에 넣는다 — 코너 쪽 끝은 그대로, 안쪽 끝이 움직이고 옆 장들이 받는다
   const pickRow0 = it.level === 'wall' ? upperRowPick : (x: Item) => x.level === it.level && x.tag !== 'ep' && !x.key.startsWith('corner');
@@ -2814,7 +2837,8 @@ function resizeItem(it: Item, w: number, islandLen = false): string | null {
     // 줄 끝이 벽이면 그 끝 새 휠라(30 ~ 150)도 받을 수 있다 — 기존 휠라 다음, 장 크기 바꾸기보다 먼저(아래에서 만든다)
     const wl0 = it.wall, L0 = wl0 != null ? wallLength(d.room, wl0) : 0;
     const wallEnd = wl0 != null && ((group[0].t <= 1 && (prevWall(wl0) !== d.openWall || d.wing.b >= 600)) || (group[group.length - 1].t + group[group.length - 1].w >= L0 - 1 && (nextWall(wl0) !== d.openWall || d.wing.a >= 600)));
-    const r = planWidths(near, rem, (x) => { const fill = /fill/.test(x.key); return { fill, std: fill ? [] : widthOptions(x), range: fill ? [Math.min(FILL_MIN, x.w), FILL_MAX] : widthRange(x) }; }, rem > 0 && wallEnd ? [FILL_MIN, FILL_MAX] : null);
+    const span = (x: Item): [number, number] | null => { const o = widthOptions(x); return widthRange(x) ?? (o.length > 1 ? [Math.min(...o), Math.max(...o)] : null); };
+    const r = planWidths(near, rem, (x) => { const fill = /fill/.test(x.key); return { fill, std: fill ? [] : widthOptions(x), range: fill ? [Math.min(FILL_MIN, x.w), FILL_MAX] : span(x), free: fill || freeW(x) }; }, rem > 0 && wallEnd ? [FILL_MIN, FILL_MAX] : null);
     for (const [x, nw] of r.plan) plan.set(x, nw);
     rem = r.rem;
   }
@@ -3162,11 +3186,9 @@ document.querySelectorAll<HTMLElement>('[data-view]').forEach((b) => b.addEventL
   document.querySelectorAll('[data-view]').forEach((x) => x.classList.toggle('on', (x as HTMLElement).dataset.view === kind));
   stage.view(kind, d);
 }));
-// 문 열기 — 아무것도 안 골랐으면 전부(부엌 장 여닫이 · 플랩 · 서랍 · 식세 + 방 붙박이장), 장이나 붙박이장을 골랐으면 그것만(다시 누르면 닫힘).
+// 문 열기 — 도구 모음 단추는 전부(부엌 장 여닫이 · 플랩 · 서랍 · 식세 + 방 붙박이장), 고른 장 위에 뜨는 단추는 그 장만(다시 누르면 닫힘 — 아래 paintDoorBtn).
 //   다시 만들어도 열린 상태 유지. 사용자 2026-11-24 「아무것도 선택 안 한 상태에서 도어 열림을 누르면 다 열리던지 해당 장들을 선택해서 누르면 해당 장만 열리는」
-let doorsT = 0, doorsTo = 0, doorsAt = 0;
-/** 골라서 연 것 — 부엌 장(Item) · 붙박이장('w:방id'). 전부 열기(doorsT)와 둘 중 큰 쪽만큼 열린다 */
-const doorSel = new Map<Item | string, { t: number; to: number }>();
+// (doorsT · doorsTo · doorsAt · doorSel 은 위 FOLD_KEYS 옆에 — 폴딩 문 계산이 처음 그릴 때부터 읽는다)
 const ease = (t: number) => t * t * (3 - 2 * t);
 /** 지금 문 상태를 장면에 — 전부 열기 + 골라서 연 것 */
 function paintDoors() {
@@ -3192,32 +3214,67 @@ function animDoors(now: number) {
   stage.invalidate(true);
   if (busy) requestAnimationFrame(animDoors);
 }
-/** 문 단추 — 지금 고른 것(장 · 붙박이장, 없으면 전부)이 열려 있으면 「문 닫기」 */
+/** 고른 것(장 · 붙박이장) — 없으면 null */
 function doorKey(): Item | string | null { return picked ?? (wardSel ? 'w:' + wardSel : null); }
+/** 고른 것의 3D 물체 — 문이 있는 것만(부엌 장은 여닫이 · 플랩 · 서랍 · 식세가 있을 때) */
+function doorTarget(): THREE.Object3D | null {
+  if (picked) { const o = lastKitchen?.items.find((x) => x.item === picked)?.obj; return o && (doorsOf(o).length || FOLD_KEYS.has(picked.key)) ? o : null; }
+  return wardSel ? wardObj(wardSel) : null;
+}
+/** 문 단추 두 가지(사용자 2026-11-26 「도어열기 아이콘은 해당하는 장의 모든 도어를 열어보는거고 해당 장만 선택해서 해당 장 도어만 여는건 아이콘을 띄워줘」):
+ *   · 도구 모음 「문 열기」 = 언제나 전부(부엌 장 + 방 붙박이장). 예전엔 장을 골라 두면 그 장만 여닫아, 전부 열려면 고른 것을 풀어야 했다
+ *   · 고른 장 위에 뜨는 단추(#sel-door) = 그 장만 */
+const selDoorAt = new THREE.Vector3();
+let selDoorOn = false;
 function paintDoorBtn() {
-  const k = doorKey(), open = k ? Math.max(doorsTo, doorSel.get(k)?.to ?? 0) : doorsTo;
-  $('#t-doors').classList.toggle('on', !!open);
-  $('#t-doors').dataset.tip = (open ? '문 닫기' : '문 열기') + (k ? ' — 고른 장' : ' — 전부');
+  $('#t-doors').classList.toggle('on', !!doorsTo);
+  $('#t-doors').dataset.tip = (doorsTo ? '문 닫기' : '문 열기') + ' — 전부';
+  const k = doorKey(), o = k ? doorTarget() : null, btn = $('#sel-door');
+  if (!k || !o) { btn.hidden = true; selDoorOn = false; return; }
+  const open = Math.max(doorsTo, doorSel.get(k)?.to ?? 0) > 0;
+  btn.classList.toggle('on', open);
+  btn.dataset.tip = open ? '이 장 문 닫기' : '이 장 문 열기';
+  // 뜨는 자리 — 고른 것의 위 가운데(닫힌 모습 기준 · 고를 때 한 번 잰다)
+  const bx = new THREE.Box3().setFromObject(o);
+  selDoorAt.set((bx.min.x + bx.max.x) / 2, bx.max.y, (bx.min.z + bx.max.z) / 2);
+  btn.hidden = false;
+  if (!selDoorOn) { selDoorOn = true; requestAnimationFrame(placeSelDoor); }
+}
+/** 뜨는 단추를 카메라에 맞춰 옮긴다 — 보이는 동안 매 장(값이 바뀔 때만 스타일을 쓴다) */
+let selDoorCss = '';
+function placeSelDoor() {
+  const btn = $('#sel-door');
+  if (!selDoorOn || btn.hidden) { selDoorOn = false; return; }
+  const v = selDoorAt.clone().project(stage.camera), host = $('#viewport');
+  const x = (v.x * 0.5 + 0.5) * host.clientWidth, y = (-v.y * 0.5 + 0.5) * host.clientHeight;
+  const off = v.z > 1 || x < 0 || y < 0 || x > host.clientWidth || y > host.clientHeight;   // 카메라 뒤 · 화면 밖
+  const css = off ? 'none' : `translate(${Math.round(x)}px, ${Math.round(Math.max(48, y - 10))}px) translate(-50%, -100%)`;
+  if (css !== selDoorCss) { selDoorCss = css; btn.style.visibility = off ? 'hidden' : 'visible'; if (!off) btn.style.transform = css; }
+  requestAnimationFrame(placeSelDoor);
 }
 $('#t-doors').addEventListener('click', () => {
-  const k = doorKey();
-  if (!k) {
-    doorsTo = doorsTo ? 0 : 1;
-    if (!doorsTo) for (const s of doorSel.values()) s.to = 0;   // 전부 닫기 — 골라서 연 것도
-  } else {
-    const s = doorSel.get(k) ?? { t: doorsT, to: doorsTo };
-    const open = Math.max(doorsTo, s.to);
-    // 전부 열린 상태에서 고른 장만 닫으면 — 전부 열기를 풀고 나머지 장은 열린 채로 둔다
-    if (open && doorsTo) {
-      for (const { item } of lastKitchen?.items ?? []) if (item !== k) doorSel.set(item, { t: 1, to: 1 });
-      stage.room?.group.getObjectByName('house-wardrobes')?.children.forEach((w) => { const wk = 'w:' + w.userData.wardRoom; if (wk !== k) doorSel.set(wk, { t: 1, to: 1 }); });
-      doorsT = doorsTo = 0;
-      s.t = 1;
-    }
-    s.to = open ? 0 : 1;
-    doorSel.set(k, s);
-  }
+  doorsTo = doorsTo ? 0 : 1;
+  if (!doorsTo) for (const s of doorSel.values()) s.to = 0;   // 전부 닫기 — 골라서 연 것도
   paintDoorBtn();
+  foldSync();
+  doorsAt = performance.now(); requestAnimationFrame(animDoors);
+});
+$('#sel-door').addEventListener('click', () => {
+  const k = doorKey();
+  if (!k) return;
+  const s = doorSel.get(k) ?? { t: doorsT, to: doorsTo };
+  const open = Math.max(doorsTo, s.to);
+  // 전부 열린 상태에서 고른 장만 닫으면 — 전부 열기를 풀고 나머지 장은 열린 채로 둔다
+  if (open && doorsTo) {
+    for (const { item } of lastKitchen?.items ?? []) if (item !== k) doorSel.set(item, { t: 1, to: 1 });
+    stage.room?.group.getObjectByName('house-wardrobes')?.children.forEach((w) => { const wk = 'w:' + w.userData.wardRoom; if (wk !== k) doorSel.set(wk, { t: 1, to: 1 }); });
+    doorsT = doorsTo = 0;
+    s.t = 1;
+  }
+  s.to = open ? 0 : 1;
+  doorSel.set(k, s);
+  paintDoorBtn();
+  foldSync();
   doorsAt = performance.now(); requestAnimationFrame(animDoors);
 });
 // 보기 · 실사 · 조명 · 후처리 · 성능 — 붙박이장 플래너와 같은 메뉴

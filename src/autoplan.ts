@@ -1105,6 +1105,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
   const rangeOf = (x: Item): [number, number] | null => {
     const m = mods(x.key), o = W(x.key);
     if (!m || /fill/.test(x.key) || x.key === 'hood') return null;
+    if (!m.nstd) return [x.w, x.w];   // 비규격이 안 되는 장(원본 STD_YN 고정) — 놓은 규격 폭 그대로(사용자 2026-11-26 EO T 폴딩카페장 900 고정)
     let lo = m.nstd && m.wmin ? m.wmin : Math.min(...o);
     const hi = m.nstd && m.wmax ? m.wmax : Math.max(...o);
     // 자동으로 줄일 때 쓸 만한 최소 — 장 300 (원본 최소 150 까지 줄면 문짝이 막대가 된다) · 쿡탑 조리장 600 (쿡탑 기기 폭). 이미 더 좁으면 그 폭
@@ -1119,7 +1120,7 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     const s = SIB[x.key], m = s ? mods(s) : undefined;
     if (!s || !m || x.tag === 'dish') return null;
     const o = W(s), lo = Math.max(m.nstd && m.wmin ? m.wmin : Math.min(...o), x.tag === 'hob' ? 600 : 300), hi = m.nstd && m.wmax ? m.wmax : Math.max(...o);
-    return w >= lo && w <= hi ? s : null;
+    return (m.nstd ? w >= lo && w <= hi : o.includes(w)) ? s : null;   // 비규격이 안 되는 짝 장은 규격 폭일 때만
   };
   const swapTake = (list: Item[], left: number): number => {
     for (const x of byPriority(list, left > 0)) {
