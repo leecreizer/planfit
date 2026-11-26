@@ -3932,7 +3932,7 @@ function stamp() { const t = new Date(), p = (n: number) => String(n).padStart(2
 async function saveFile() {
   if (commitTimer) { clearTimeout(commitTimer); commit(); }
   const text = toFile({ design: d, plan: current }, {
-    app: `kitchen-planner ${pkg.version}`,
+    app: `planfit ${pkg.version}`,
     summary: { 공간: `${d.room.w}×${d.room.d}×${d.room.h}`, 구조: ROOM_NAME[d.layout], 아일랜드: d.island, 스타일: STYLE_LABEL[d.style], 그레이드: grade().label, 장: current?.items.length ?? 0, 배치안: current?.title },
     bom: current ? buildBom(d, current, cat, grade()) : [],
     // 그때 화면을 그대로 재현할 수 있게 — 카메라(m) · 창밖 풍경 · 성능 단계 · 화면 크기도 같이(참고용, 불러올 땐 적용하지 않음)
@@ -4156,5 +4156,5 @@ stage.onPickEmpty = () => { setPanel('off'); paintDoorBtn(); };
 
 // 시험용
 (window as unknown as Record<string, unknown>).__kp = { playBuild3d, houseEdit, d, stage, get cands() { return cands; }, get current() { return current; }, get kitchen() { return lastKitchen; }, replan, resizeItem, nudgeItem, dragItem, rebuildKitchen, pick, pickOpening, moveOpening, plan, swapItem, runRobot, addBeside, removeItem, get robotRun() { return robotRun; }, pickLamp, get lampSel() { return lampSel; }, robotPath, wallLength: (w: WallId) => wallLength(d.room, w), cabSpan: (w: WallId) => cabSpan(d, w),
-  moveItemTo, widthOptions, hist, undo, redo, commit, fileText: () => toFile({ design: d, plan: current }, { app: `kitchen-planner ${pkg.version}` }), openText: (t: string) => applySnapshot(fromFile(t), true), importHouse, loadPlanImage,
+  moveItemTo, widthOptions, hist, undo, redo, commit, fileText: () => toFile({ design: d, plan: current }, { app: `planfit ${pkg.version}` }), openText: (t: string) => applySnapshot(fromFile(t), true), importHouse, loadPlanImage,
   bom: () => { const rows = current ? buildBom(d, current, cat, grade()) : []; return { rows, gaps: bomGaps(rows) }; } };

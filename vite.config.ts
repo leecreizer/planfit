@@ -30,7 +30,7 @@ export default defineConfig(({ mode }) => ({
   base: './',
   // 도면 읽기 프로젝트(옆 폴더 floorplan)의 집 3D 를 그대로 가져다 쓴다 — 고치는 곳은 그쪽 하나(사본 안 만듦)
   resolve: { alias: { '@floorplan': resolve(__dirname, '../floorplan/src'), '@storage': resolve(__dirname, '../storage-planner/src') }, dedupe: ['three'] },   // three 는 한 벌만(두 벌이면 add 가 「THREE.Object3D 아님」)
-  server: { port: 5220, strictPort: true, host: '127.0.0.1', fs: { allow: ['.', '../floorplan/src', '../storage-planner/src', realpathSync('node_modules')] } },
+  server: { port: 5250, strictPort: true, host: '127.0.0.1', fs: { allow: ['.', '../floorplan/src', '../storage-planner/src', realpathSync('node_modules')] } },
   build: { target: 'es2022' },
   // 의존성 캐시는 이 프로젝트 안에 — node_modules 를 다른 프로젝트와 같이 쓰므로 기본 위치면 서로 덮는다
   cacheDir: '.vite-cache',

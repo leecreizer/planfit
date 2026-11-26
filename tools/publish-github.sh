@@ -3,7 +3,7 @@
 #   bash tools/publish-github.sh
 # 앞서 gh auth login 이 되어 있어야 한다. 공개하면 public/kjl(쿠지알러 원본에서 뽑은 장 모델 · 카탈로그)도 누구나 받을 수 있다.
 set -euo pipefail
-REPO=leecreizer/kitchen-planner
+REPO=leecreizer/planfit
 
 # 1) 저장소(공개) — 이미 있으면 건너뛴다
 gh repo view "$REPO" >/dev/null 2>&1 || gh repo create "$REPO" --public --description "부엌 셀프 설계 — 쿠지알러 부엌 원본 · 자동 배치 · 실사 렌더"
@@ -26,4 +26,4 @@ rm -rf .pages
 # 4) Pages 켜기(gh-pages 브랜치 루트) — 이미 켜져 있으면 갱신
 gh api -X POST "repos/$REPO/pages" -f "source[branch]=gh-pages" -f "source[path]=/" >/dev/null 2>&1 \
   || gh api -X PUT "repos/$REPO/pages" -f "source[branch]=gh-pages" -f "source[path]=/" >/dev/null
-echo "접속 주소: https://leecreizer.github.io/kitchen-planner/  (첫 배포는 1~2분 뒤 열림)"
+echo "접속 주소: https://leecreizer.github.io/planfit/  (첫 배포는 1~2분 뒤 열림)"

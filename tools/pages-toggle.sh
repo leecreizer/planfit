@@ -6,8 +6,8 @@
 # 새 빌드를 올리는 일은 하지 않는다 — 코드가 바뀌었으면 배포(vite build → dist 를 gh-pages 로)를 먼저 한다.
 # 필요: gh CLI 로그인(gh auth status)
 set -e
-REPO=leecreizer/kitchen-planner
-URL=https://leecreizer.github.io/kitchen-planner/
+REPO=leecreizer/planfit
+URL=https://leecreizer.github.io/planfit/
 
 status() {
   local vis pages
