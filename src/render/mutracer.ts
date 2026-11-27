@@ -7,12 +7,13 @@
 //   → 움직이는 동안 자글거리지 않는다. 컨트롤을 넘겨야 「움직이는 중」을 알고 미리보기로 바꾼다
 // - 셰이더 컴파일(약 12초)은 페이지가 한가할 때 미리(prewarm), 엔진은 끄면 멈춰만 둔다
 import type * as THREE from 'three';
-import { Engine, RenderLoop, THREESync } from '@meimu/mutracer';
+import { Engine, Render, RenderLoop } from '@meimu/mutracer';
+import { THREESync, fromTHREECamera } from '@meimu/mutracer/three';   // 0.4 부터 three 연결은 따로 들어온다
 
 const MAX_SAMPLES = 64;
 const WEIGHTS = `${import.meta.env.BASE_URL}oidn/`;     // OIDN 가중치(public/oidn) — 패키지 기본 경로는 Vite 개발 서버에서 못 읽는다
 type Controls = { update(): unknown; addEventListener(t: 'start' | 'end', f: () => void): void; removeEventListener(t: 'start' | 'end', f: () => void): void };
-type Inst = { engine: Engine; loop: RenderLoop; sync: THREESync; canvas: HTMLCanvasElement; ready: boolean; hold: Hold; ro: ResizeObserver };
+type Inst = { engine: Engine; loop: RenderLoop; sync: THREESync; canvas: HTMLCanvasElement; ready: boolean; hold: Hold; ro: ResizeObserver; tDispose: () => void; tWarm: () => void };
 let inst: Inst | null = null;
 let shown = false;
 let onStatus: (text: string) => void = () => {};
@@ -114,18 +115,31 @@ function create(host: HTMLElement, scene: THREE.Scene, camera: THREE.Perspective
   canvas.style.visibility = 'hidden';
   host.prepend(canvas);
   const engine = new Engine({ canvas });
+  // 경로 추적이 보는 카메라는 사본 — 실제 카메라가 눈에 띄게(1e-7 넘게) 바뀔 때만 따라간다. 화면 루프가 매 프레임 컨트롤을 돌리면
+  //   카메라 높이가 반올림 끝자리로 번갈아 바뀌는데(1.5127898448728387 ↔ …839, 붙박이장 실측 2026-11-27), MuTracer 0.4 dev 는
+  //   그 차이도 「움직이는 중」으로 봐서 최종 렌더를 영영 시작하지 않았다(0.2.0 은 넘어갔다)
+  const view = camera.clone();
+  const follow = () => {
+    camera.updateMatrixWorld();
+    const a = camera.matrixWorld.elements, b = view.matrix.elements;
+    const moved = a.some((v, i) => Math.abs(v - b[i]) > 1e-7) || view.fov !== camera.fov || view.aspect !== camera.aspect || view.near !== camera.near || view.far !== camera.far
+      || view.zoom !== camera.zoom || view.focus !== camera.focus || view.filmGauge !== camera.filmGauge;
+    if (!moved) return;
+    view.copy(camera, false); view.matrix.copy(camera.matrixWorld); view.matrixAutoUpdate = false; view.updateMatrixWorld(true);
+  };
+  view.matrixAutoUpdate = false; view.matrix.copy(camera.matrixWorld); view.updateMatrixWorld(true);
   const sync = new THREESync(engine, {
-    scene, camera, controls,
+    scene, camera: view, controls,
     updateControls: false,                 // 컨트롤은 플래너 화면 루프가 돌린다(감쇠 이중 적용 방지)
     // 치수선·선택 상자(선)·핫스팟은 경로 추적에 넣지 않는다. 표준 재질만 변환
     convertMaterial: (m: THREE.Material) => (m as THREE.MeshStandardMaterial).isMeshStandardMaterial ? undefined : null,
   } as any);
   // 화면에 안 보일 때(미리 준비) 장면을 읽어 가는 순간에만 실사 상태를 입혔다 되돌린다 — 실시간 화면은 그대로 두고
   // 실사를 켤 때와 같은 셰이더를 미리 컴파일한다(켤 때 컴파일 2.9초 → 0, 좋은 그림까지 4.6 → 1.5초)
-  if (ptState) {
-    const up = sync.update.bind(sync);
-    sync.update = () => { if (shown) return up(); const restore = ptState(); try { up(); } finally { restore(); } };
-  }
+  const up = sync.update.bind(sync);
+  sync.update = ptState
+    ? () => { follow(); if (shown) return up(); const restore = ptState(); try { up(); } finally { restore(); } }
+    : () => { follow(); up(); };
   const dpr = Math.min(devicePixelRatio, 2);
   const loop = new RenderLoop(engine, {
     sync,
@@ -148,12 +162,13 @@ function create(host: HTMLElement, scene: THREE.Scene, camera: THREE.Perspective
       denoiser: { type: 'jnlm', schedule: 'progressive' },
     },
   } as any);
-  const me: Inst = { engine, loop, sync, canvas, ready: false, hold: makeHold(host, canvas), ro: new ResizeObserver(() => resize()) };
+  const me: Inst = { engine, loop, sync, canvas, ready: false, hold: makeHold(host, canvas), ro: new ResizeObserver(() => resize()), tDispose: () => {}, tWarm: () => {} };
   // 렌더 루프가 화면에 내보내는 바로 그 순간에 덮개를 판단·복사한다(같은 프레임 — 어두운 첫 화면이 한 장도 새지 않게)
   const present = engine.display.present.bind(engine.display);
   // 화면 설정(화이트밸런스·채도 등)은 여기서 바꾸지 않는다 — 바꾸면 MuTracer 가 노이즈 제거본을 지우고(_displayChanged),
   // 다 쌓인 뒤면 다시 만들지 않아 검정 잡티가 남고 깜빡였다(2026-10-29 멈춘 그림 색 보정 시도 → 되돌림)
-  engine.display.present = (r: Parameters<typeof present>[0]) => { const shownRender = present(r); if (shownRender && shown) holdAfterPresent(me, shownRender); return shownRender; };
+  // 0.4 부터 present 는 겹쳐 쓴 함수(Render · 시간축 노이즈 제거 프레임) — 감싼 함수도 같은 꼴로 넘긴다
+  engine.display.present = ((r: Parameters<typeof present>[0]) => { const shownRender = present(r as never); if (shownRender && shown) holdAfterPresent(me, shownRender); return shownRender; }) as typeof present;
   // 캔버스는 화면 실제 픽셀(배율 포함) — 렌더 해상도는 위 resolutionScale 로 따로
   function resize() { engine.display.setSize(Math.max(1, Math.round(host.clientWidth * dpr)), Math.max(1, Math.round(host.clientHeight * dpr))); }
   me.ro.observe(host); resize();
@@ -174,10 +189,90 @@ function create(host: HTMLElement, scene: THREE.Scene, camera: THREE.Perspective
     loop.final.setDenoiser({ type: 'oidn', model: 'standard', schedule: 'every-sample', weightsBaseUrl: WEIGHTS } as any).catch(e => console.warn('[MuTracer] OIDN', e));
     loop.preview?.setDenoiser({ type: 'oidn', model: 'small', schedule: 'every-sample', weightsBaseUrl: WEIGHTS } as any).catch(e => console.warn('[MuTracer] OIDN', e));
   }).catch(e => onStatus(`MuTracer 시작 실패: ${e?.message ?? e}`));
+  // ── 움직이는 동안 시간축 노이즈 제거(MuTracer 0.4 dev TemporalDenoiser · interactive) ──
+  // 미리보기(1샘플 + 공간 노이즈 제거)는 프레임마다 따로 정리돼 자글거림 · 톤 차이가 남는다. 켜 두면 카메라를 돌리는 동안 RenderLoop 를
+  // 잠깐 멈추고, 프레임마다 몇 샘플 수렴한 그림을 지난 프레임들과 이어 붙여(움직임 따라 되짚기) 한 번 정리해 보여 준다.
+  // 멈추면 RenderLoop 로 돌아가 최종을 쌓는다(사용자 2026-11-27 「최신기능 반영해」 — temporal-stress 장면이 시험하는 기능)
+  let tCam: ReturnType<typeof fromTHREECamera> | null = null;
+  let moving = false, tRun: Promise<void> | null = null, tmp: { render: Render; td: any; w: number; h: number; i: number } | null = null;
+  const tFree = () => { if (!tmp) return; try { tmp.td.dispose(); } catch { /* 이미 정리 */ } try { tmp.render.dispose(); } catch { /* 이미 정리 */ } tmp = null; };
+  let warmed = false;
+  /** warm = 미리 데우기 — 한 장만 수렴 · 넣기 · 꺼내기(화면엔 안 냄). 처음 한 번은 시간축 셰이더 · 버퍼 · OIDN 준비로 4초 남짓 걸려
+   *  첫 조작이 멈춘 듯 보였다(첫 회전 4.5초 동안 4장, 실측). 경로 추적이 다 쌓여 한가할 때 해 두면 다음부터 빠르다 */
+  async function runTemporal(warm = false) {
+    const { TemporalDenoiser } = await import('@meimu/mutracer/temporal');
+    loop.stop();
+    // 조작마다 새로 — 시간축 결과를 내보내는 표시용 Render 는 처음 넣을 때의 엔진 카메라에 묶이는데, 조작 사이에 RenderLoop 가 엔진 카메라를
+    //   옮기면 그 Render 가 낡아 두 번째 조작부터 한 장도 안 나갔다(실측). 손을 뗐다 다시 잡는 곳은 어차피 기록이 끊기는 자리다
+    tFree(); tCam = null;
+    let still = 0, lastCam = '';
+    const t0 = performance.now(); let frames = 0; temporalStats.times = [];
+    try {
+      for (;;) {
+        const w = Math.max(1, Math.round(canvas.width * temporalCfg.scale)), h = Math.max(1, Math.round(canvas.height * temporalCfg.scale));
+        if (!tmp || tmp.w !== w || tmp.h !== h) {
+          tFree();
+          const render = new Render(engine, { width: w, height: h, maxSamples: temporalCfg.samples, bounces: 6, bevel: false, dispersionWavelengths: 1, directLightCandidates: 2 } as any);
+          const td = new TemporalDenoiser(engine, { mode: 'interactive', historyRadius: temporalCfg.history, denoiser: { type: 'oidn', model: temporalCfg.model, weightsBaseUrl: WEIGHTS } as any });
+          td.attach(render);
+          tmp = { render, td, w, h, i: 0 };
+        }
+        const ta = performance.now();
+        // 엔진 카메라는 건드리지 않고 이번 프레임 카메라만 따로 넘긴다 — 엔진 카메라가 바뀌면 시간축 결과를 내보내는 표시용 Render 가
+        //   「낡은 그림」이 돼 화면에 나가지 않았다(65장 중 1장, 실측). 같은 카메라 객체를 고쳐 써야 기록이 끊기지 않는다(카메라 출처가 바뀌면 컷)
+        follow();
+        const next = fromTHREECamera(view);
+        if (tCam) tCam.copy(next); else tCam = next;
+        await tmp.render.converge({ samples: temporalCfg.samples, sampleSequenceOffset: tmp.i * temporalCfg.samples, camera: tCam } as any);
+        tmp.i++;
+        const tb = performance.now();
+        await tmp.td.push(tmp.render);
+        const tc = performance.now();
+        for await (const f of tmp.td.drain()) { if (warm) continue; const ok = engine.display.present(f); temporalStats.shown += ok ? 1 : 0; temporalStats.drained++; }
+        frames++;
+        if (warm) { warmed = true; break; }
+        if (frames % 10 === 0) onStatus(`MuTracer(webgpu) 움직이는 중 · 시간축 노이즈 제거 · 초당 ${(frames / ((performance.now() - t0) / 1000)).toFixed(0)}장`);
+        temporalStats.times.push([Math.round(tb - ta), Math.round(tc - tb), Math.round(performance.now() - tc)]);
+        if (temporalStats.times.length > 120) temporalStats.times.shift();
+        // 끝 — 손을 뗐고(컨트롤 end) 카메라가 두 프레임 그대로면(감쇠 꼬리까지) RenderLoop 로
+        const key = view.matrix.elements.join();
+        still = key === lastCam ? still + 1 : 0; lastCam = key;
+        if ((!moving && still >= 2) || !shown || !temporalCfg.on) break;
+      }
+    } catch (e) {
+      console.warn('[MuTracer] 시간축 노이즈 제거 — 끄고 미리보기로', e);
+      temporalCfg.on = false; tFree();
+    } finally {
+      if (!warm) { temporalStats.frames = frames; temporalStats.ms = performance.now() - t0; temporalStats.plan = tmp?.td.plan ?? null; }
+      else tFree();
+      if (shown) loop.start();
+    }
+  }
+  const tStart = () => {
+    moving = true;
+    if (temporalCfg.on && shown && me.ready && engine.backend === 'webgpu' && !tRun) tRun = runTemporal().finally(() => { tRun = null; });
+  };
+  const tEnd = () => { moving = false; };
+  // 다 쌓여 한가할 때 한 번 데워 둔다 — 켠 뒤 처음, 또는 단추로 켰을 때(tWarm)
+  me.tWarm = () => { if (temporalCfg.on && !warmed && shown && me.ready && engine.backend === 'webgpu' && !tRun && loop.status === 'finished') tRun = runTemporal(true).finally(() => { tRun = null; }); };
+  loop.on('status', () => me.tWarm());
+  controls.addEventListener('start', tStart); controls.addEventListener('end', tEnd);
+  me.tDispose = () => { controls.removeEventListener('start', tStart); controls.removeEventListener('end', tEnd); tFree(); };
   loop.start();
-  (window as any).__mutracer = { engine, sync, loop };
+  (window as any).__mutracer = { engine, sync, loop, temporal: () => ({ cfg: temporalCfg, stats: temporalStats, running: !!tRun }), temporalCfg };   // 시험 도구가 이 모듈 설정을 바로 바꾼다
   return me;
 }
+
+/** 움직이는 동안 시간축 노이즈 제거 설정 — on 은 화면 단추(setMutracerTemporal)가 바꾼다. 프레임마다 samples 샘플 · 화면 배율 scale ·
+ *  지난 프레임 history 장 · 공간 노이즈 제거 OIDN model */
+const temporalCfg = { on: (() => { try { return localStorage.getItem('planfit.mtTemporal') === '1'; } catch { return false; } })(), samples: 1, scale: 1, history: 8, model: 'small' as 'small' | 'standard' | 'cleanAuxLarge' };
+const temporalStats: { frames: number; ms: number; plan: unknown; times: number[][]; shown: number; drained: number } = { frames: 0, ms: 0, plan: null, times: [], shown: 0, drained: 0 };
+export function setMutracerTemporal(on: boolean, opts: Partial<Omit<typeof temporalCfg, 'on'>> = {}) {
+  Object.assign(temporalCfg, opts, { on });
+  try { localStorage.setItem('planfit.mtTemporal', on ? '1' : '0'); } catch { /* 저장 못 함 — 이번 화면만 */ }
+  inst?.tWarm();
+}
+export const mutracerTemporalOn = () => temporalCfg.on;
 
 let exposure = 1;
 /** 노출 — 조명 패널. 실시간(Neutral) 화면과 밝기를 맞추려고 AgX 쪽을 조금 올린다 */
@@ -225,7 +320,7 @@ export function hideMutracer() {
 export function disposeMutracer() {
   if (!inst || shown) return;
   const i = inst; inst = null;
-  i.ro.disconnect();
+  i.ro.disconnect(); i.tDispose();
   for (const f of [() => i.loop.dispose(), () => i.sync.dispose(), () => i.engine.dispose()]) { try { f(); } catch (e) { console.warn('[MuTracer] 정리', e); } }
   i.canvas.remove(); i.hold.canvas.remove();
   if ((window as any).__mutracer?.engine === i.engine) delete (window as any).__mutracer;

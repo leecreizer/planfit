@@ -159,6 +159,20 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   //   예전엔 윗면을 삼각형마다, 옆면을 면마다 따로 가장 가까운 마디에 붙여, 벽 하나를 숨기면 모서리 칸의 삼각형 반쪽 · 옆면 한 장이 남았다
   //   (사용자 2026-11-26 「벽이 카메라에 컬링되는데 벽두께 검은 부분들이 삼각형으로 형태가 남는게 안이뻐 다 4각형태로」)
   type CapCell = { x0: number; x1: number; z0: number; z1: number; seg: string };
+  // 겹친 칸(모서리 · T자 이음 — 두 벽 몸이 겹치는 자리)은 두 마디가 같이 갖는다(seg = 'a,b'). 둘 중 하나라도 보이면 남는다(scene houseJoint).
+  //   예전엔 가장 가까운 마디 하나에 붙여, 그 마디를 숨기면 남은 벽 끝의 겹친 칸까지 같이 빠져 남은 벽이 뚫려 보였다
+  //   (사용자 2026-11-26 「없어진애를 기준으로 나머지 벽을 뚫으면 안되고 나머지 벽 기준으로 겹쳐진 부분을 보존해서 숨긴 벽이 사라져야해」)
+  const tMax = segs.reduce((a, x) => Math.max(a, x.t), 0);
+  const jointOf = (x: number, z: number) => {
+    const ids: string[] = [];
+    for (const sg of segs) {
+      const dx = sg.b[0] - sg.a[0], dz = sg.b[1] - sg.a[1], L = Math.hypot(dx, dz) || 1e-9, ux = dx / L, uz = dz / L;
+      const along = (x - sg.a[0]) * ux + (z - sg.a[1]) * uz, side = Math.abs(-(x - sg.a[0]) * uz + (z - sg.a[1]) * ux);
+      const end = tMax / 2 + 0.02;   // 마디 끝이 벽 중심선 · 면 어디에 있든 이음 칸까지
+      if (side <= sg.t / 2 + 0.005 && along >= -end && along <= L + end) ids.push(sg.id);
+    }
+    return ids.length ? ids.sort().join(',') : segOf(x, z);
+  };
   const capCells: CapCell[] = [];
   let capY = H * S;
   {
@@ -172,7 +186,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       for (let q = 0; q + 5 < pos.count; q += 6) {
         let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
         for (let k = 0; k < 6; k++) { v.fromBufferAttribute(pos, q + k).applyMatrix4(m.matrix); x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); z0 = Math.min(z0, v.z); z1 = Math.max(z1, v.z); capY = v.y; }
-        capCells.push({ x0, x1, z0, z1, seg: segOf((x0 + x1) / 2, (z0 + z1) / 2) });
+        capCells.push({ x0, x1, z0, z1, seg: jointOf((x0 + x1) / 2, (z0 + z1) / 2) });
       }
     }
   }
@@ -237,7 +251,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
         geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       }
       const w = new THREE.Mesh(geo, pp?.mat ?? m.material); w.castShadow = w.receiveShadow = true;
-      w.name = key ? 'house-wall' : 'house-out'; w.userData.house = 'wall'; if (seg) w.userData.houseWall = seg;
+      w.name = key ? 'house-wall' : 'house-out'; w.userData.house = 'wall'; if (seg) setSeg(w, seg);
       if (key) { w.userData.houseRoom = key; w.userData.lmCell = cellOf(key); w.userData.lmGroup = groupOf(key); w.userData.lmFar = farOf(key); w.userData.lmRank = rankOf(key); }
       g.add(w);
     }
@@ -254,7 +268,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
     const by = new Map<string, number[]>();
     for (const [k, cs] of edges) {
       if (cs.length !== 2 || !cs[0].seg || !cs[1].seg || cs[0].seg === cs[1].seg) continue;
-      const [ax, az, bx, bz] = k.split(',').map((v) => +v / 1000), key = [cs[0].seg, cs[1].seg].sort().join('|');
+      const [ax, az, bx, bz] = k.split(',').map((v) => +v / 1000), key = [cs[0].seg, cs[1].seg].sort().join('#');
       let p = by.get(key); if (!p) by.set(key, p = []);
       p.push(ax, 0, az, bx, 0, bz, bx, capY, bz, ax, 0, az, bx, capY, bz, ax, capY, az);
     }
@@ -263,7 +277,8 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(p.length / 3 * 2), 2)); geo.computeVertexNormals();
       const e = new THREE.Mesh(geo, endMat);
-      e.name = 'house-end'; e.userData.houseWall = key.split('|'); e.castShadow = false; e.receiveShadow = true; e.visible = false;
+      const sides = key.split('#').map((x) => x.split(','));
+      e.name = 'house-end'; e.userData.endSides = sides; e.userData.houseWall = [...new Set(sides.flat())]; e.castShadow = false; e.receiveShadow = true; e.visible = false;
       g.add(e);
     }
   }
@@ -381,7 +396,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
     for (const c of g.children) {
       const m = c as THREE.Mesh;
       if (!m.isMesh || !/^house-(wall|out|cap)$/.test(m.name) || Array.isArray(m.material) || !m.userData.houseWall) continue;
-      const k = `${m.name}|${m.name === 'house-wall' ? m.userData.houseRoom : ''}|${(m.material as THREE.Material).uuid}`;
+      const k = `${m.name}|${m.name === 'house-wall' ? m.userData.houseRoom : ''}|${(m.material as THREE.Material).uuid}|${m.userData.houseJoint ? 'j' : ''}`;
       let l = by.get(k); if (!l) by.set(k, l = []); l.push(m);
     }
     const views: THREE.Mesh[] = [];
@@ -389,7 +404,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
       if (l.length < 2 || NO_MERGE) continue;
       const M = new THREE.Mesh(new THREE.BufferGeometry(), l[0].material);
       M.name = 'house-merged'; M.visible = false; M.castShadow = false; M.receiveShadow = l[0].receiveShadow;
-      M.userData.houseWall = [...new Set(l.map((p) => p.userData.houseWall as string))];
+      M.userData.houseWall = [...new Set(l.flatMap((p) => [p.userData.houseWall as string | string[]].flat()))];
       M.userData.mergedName = l[0].name;
       if (l[0].name === 'house-wall') M.userData.mergedRoom = l[0].userData.houseRoom;   // 벽 면 사본은 방 하나의 것 — 반사 범위(scene reflOutside)가 본다
       g.add(M);
@@ -543,6 +558,10 @@ export function nearestSeg(segs: WallSeg[], x: number, z: number, max = 0.5): Wa
   }
   return best;
 }
+/** 조각의 벽 마디 — 겹친 칸('a,b')이면 마디 둘 + houseJoint(둘 다 숨어야 숨는다) */
+function setSeg(o: THREE.Object3D, k: string) {
+  if (k.includes(',')) { o.userData.houseWall = k.split(','); o.userData.houseJoint = true; } else o.userData.houseWall = k;
+}
 /** 메시를 삼각형 가운데가 든 벽 마디별로 나눈다(벽 윗면) — 같은 재질 · 이름, userData.houseWall */
 function splitBySeg(m: THREE.Mesh, name: string, segOf: (x: number, z: number) => string, quads = false) {
   const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
@@ -562,7 +581,7 @@ function splitBySeg(m: THREE.Mesh, name: string, segOf: (x: number, z: number) =
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3));
     if (b.n.length) geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3)); else geo.computeVertexNormals();
-    const o = new THREE.Mesh(geo, m.material); o.name = name; o.userData = { ...m.userData }; if (k) o.userData.houseWall = k;
+    const o = new THREE.Mesh(geo, m.material); o.name = name; o.userData = { ...m.userData }; if (k) setSeg(o, k);
     o.castShadow = m.castShadow; o.receiveShadow = m.receiveShadow; o.matrix.copy(m.matrix); o.matrix.decompose(o.position, o.quaternion, o.scale);
     m.parent!.add(o);
   }

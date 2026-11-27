@@ -326,12 +326,35 @@ function tidyFridge(c: Candidate) {
     }
   }
 }
+/** 키큰장 옆면 EP — 옆면에 하부 EP(epB) · 상부 EP(epW)가 붙어 있으면 키큰 EP(epT) 하나로 바꾼다(그 자리 상판 · 벽 마감도 걷는다).
+ *  키큰장은 바닥부터 천장까지라 옆면 EP 도 통으로 하나다 — 자동 배치도 키큰장 묶음 끝에 epT 를 두고 하부 · 상부 줄은 거기서 EP 없이 시작한다.
+ *  키큰장을 하부 · 상부 줄 끝(줄 시작 EP 가 있는 곳)에 끌어 붙이면 그 EP 를 「닿은 장」으로 봐서 epB · epW 가 갈린 채 남았다
+ *  (사용자 2026-11-27 「키큰장이 배치되면 키큰장에 맞는 EP가 배치되어야해 지금은 벽장EP, 밑장EP 분리되서 배치되고있어」). 편집 길 어디서 생겼든 · 예전 저장분도 여기서 맞춘다 */
+function tidyTallEps(c: Candidate) {
+  let n = 0;
+  for (const t of c.items.filter((x) => x.level === 'tall' && x.tag !== 'ep' && x.wall != null)) {
+    for (const side of ['L', 'R'] as const) {
+      const at = side === 'L' ? t.t : t.t + t.w;
+      const touch = (x: Item) => x.tag === 'ep' && x.wall === t.wall && x.frame === t.frame && (side === 'L' ? Math.abs(x.t + x.w - at) < 1 : Math.abs(x.t - at) < 1);
+      if (c.items.some((x) => touch(x) && x.level === 'tall')) continue;
+      const split = c.items.filter((x) => touch(x) && (x.level === 'base' || x.level === 'wall'));
+      if (!split.length) continue;
+      c.items = c.items.filter((x) => !split.includes(x));
+      const a = side === 'L' ? at - 20 : at;
+      c.items.push(epItem(t, a));
+      spanCut(c.counters, t.frame, a, a + 20); spanCut(c.splashes, t.frame, a, a + 20);
+      n++;
+    }
+  }
+  if (n) fixPoints(c);
+}
 async function rebuildKitchen() {
   const token = ++buildToken;
   devact('rebuild');
   if (!current) { stage.setKitchen(new (await import('three')).Group()); return; }
   // 직접 고친 뒤 장이 겹쳤으면(편집 전보다 겹친 쌍이 늘었으면) 편집 전으로 — 어느 편집 길로 생겼든 막는다(사용자 2026-11-11 「냉장고장하고 폴딩카페장이 하나로 합쳐졌네」)
   tidyFridge(current);
+  tidyTallEps(current);
   // 「비규격 폭 0」 표시가 남은 장(옮기다 찌그러진 채 저장된 것, 2026-11-11 고치기 전) — 지금 폭으로 표시를 다시 잡는다
   for (const x of current.items) if (x.w > 1 && x.ov?.NSTD_W != null && Number(x.ov.NSTD_W) === 0) setWidth(x, x.w);
   dropLoneEps(current);
@@ -2410,7 +2433,10 @@ function swapToTall(it: Item, key: string): string | null {
 }
 function epItem(ref: Item, t: number): Item {
   const key = ref.level === 'wall' ? 'epW' : ref.level === 'tall' ? 'epT' : 'epB';
-  const ov = current?.items.find((x) => x.key === key && x.ov)?.ov ?? (key === 'epW' ? { STD_YN: 'true', NSTD_H: String(d.room.h - upperBottomOf(d.room)), NSTD_D: '343' } : undefined);
+  // 키큰 EP 는 자동 배치와 같이 바닥 ~ 천장 · 깊이 593(키큰장 도어 앞면) — 같은 키 EP 를 따르면 팬트리 옆 EP(깊이 620)를 따라가거나,
+  //   배치에 epT 가 없을 때(냉장고 EP 는 epTx) 원본 높이로 짧게 섰다
+  const ov = key === 'epT' ? { STD_YN: 'true', NSTD_H: String(d.room.h), NSTD_D: '593' }
+    : current?.items.find((x) => x.key === key && x.ov)?.ov ?? (key === 'epW' ? { STD_YN: 'true', NSTD_H: String(d.room.h - upperBottomOf(d.room)), NSTD_D: '343' } : undefined);
   return { key, level: ref.level, frame: ref.frame, t, w: 20, wall: ref.wall, tag: 'ep', ...(ov ? { ov: { ...ov } } : {}) };
 }
 /** 줄 끝 옆 빈 공간 쓰기 — edge(줄 끝 장) 의 side 쪽 빈 공간(빼서 비운 자리 · 짧게 잡은 줄 끝)에서 want 까지.
@@ -3529,6 +3555,16 @@ renderPop.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => b.addEvent
   if (mode !== 'raster' && mode !== 'hq') setMep3d([]);   // 실사로 가면 설비 보기 끔(④ 고품질은 실시간)
   await stage.setMode(mode);
 }));
+// ① 경로 추적 — 움직이는 동안 시간축 노이즈 제거(MuTracer 0.4 dev, 실험). 켜고 끄기만 하고 메뉴는 닫지 않는다(사용자 2026-11-27 「최신기능 반영해」)
+const mtTemporalBtn = renderPop.querySelector<HTMLElement>('[data-mt-temporal]')!;
+const paintMtTemporal = (on: boolean) => mtTemporalBtn.classList.toggle('on', on);
+try { paintMtTemporal(localStorage.getItem('planfit.mtTemporal') === '1'); } catch { /* 저장소 못 씀 */ }
+mtTemporalBtn.addEventListener('click', async () => {
+  const m = await import('./render/mutracer');
+  const on = !m.mutracerTemporalOn();
+  m.setMutracerTemporal(on); paintMtTemporal(on);
+  say(on ? '경로 추적 — 움직이는 동안 시간축 노이즈 제거를 켰습니다(실험 · WebGPU 만)' : '시간축 노이즈 제거를 껐습니다'); setTimeout(() => say(null), 3000);
+});
 stage.onStatus = (t) => { $('#samples').textContent = t; };
 stage.onFail = (t) => { say(`${t} — 실시간 화면으로 돌아갑니다`); setTimeout(() => say(null), 9000); };
 // 실사 메뉴 표시 — 지금 실제 방식으로(사용자 지시 2026-11-06 「렌더링모드 표시가 기본모드가 아닌데 계속 기본모드로 표시」).

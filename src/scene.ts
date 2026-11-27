@@ -99,6 +99,8 @@ const RASTER_ENV = 0.85;
 const DPR_TEST = Math.max(1, Number(new URLSearchParams(location.search).get('dprx')) || 1);
 /** 시험용 — ?nopvs 이면 방 안에서도 벽 너머 방을 다 그린다(가리기 전 모습 · 성능과 비교) */
 const PVS_OFF = new URLSearchParams(location.search).has('nopvs');
+/** 시험용 — ?nojoint 이면 겹친 칸(벽 모서리)도 예전처럼 마디 하나라도 숨으면 숨긴다 */
+const NO_JOINT = new URLSearchParams(location.search).has('nojoint');
 /** 시험용 — ?reflall 이면 반사에 장면 전체를 넣는다(반사 범위를 줄이기 전 모습 · 성능과 비교) */
 const REFL_ALL = new URLSearchParams(location.search).has('reflall');
 /** 해 기본 방위 — 창 바깥 쪽 자동 방위에서 돌린 각(도). 사용자 PC 설정(방위 175 · 그 방 자동 −17 → 192 = −168, 2026-11-11) */
@@ -2336,9 +2338,13 @@ export class Stage {
           if (o.userData.houseWall == null && o.userData.wallAt) o.userData.houseWall = nearestSeg(segs, o.userData.wallAt[0], o.userData.wallAt[1])?.id ?? '';
           const hw = o.userData.houseWall as string | string[] | undefined;
           if (hw == null || hw === '') return;
-          const ids = [hw].flat(), off = ids.some((x) => hid.has(x)), see = ids.some((x) => trans.has(x));
-          // 이음 면(벽 마디 둘이 맞닿은 자리) — 둘 가운데 하나만 보일 때 남은 벽의 잘린 끝을 막는다
-          if (o.name === 'house-end') { const gone = (x: string) => hid.has(x) || trans.has(x); hide(o, gone(ids[0]) !== gone(ids[1])); return; }
+          const ids = [hw].flat();
+          // 겹친 칸(벽 모서리 · T자 이음 — houseJoint)은 남는 벽 것 — 마디가 하나라도 보이면 보인다. 반투명은 보이는 마디가 모두 반투명일 때
+          const joint = !!o.userData.houseJoint && !NO_JOINT;
+          const live = joint ? ids.filter((x) => !hid.has(x)) : ids;
+          const off = joint ? !live.length : ids.some((x) => hid.has(x)), see = joint ? live.length > 0 && live.every((x) => trans.has(x)) : ids.some((x) => trans.has(x));
+          // 이음 면(칸 마디 묶음이 갈리는 변) — 한쪽 칸만 남을 때 남은 벽의 잘린 끝을 막는다. 묶음은 마디가 모두 숨거나 반투명해야 사라진 쪽
+          if (o.name === 'house-end') { const gone = (side: string[]) => side.every((x) => hid.has(x) || trans.has(x)); const sd = o.userData.endSides as string[][]; hide(o, gone(sd[0]) !== gone(sd[1])); return; }
           if (o.name === 'house-merged') { o.visible = whole.get(o) === true && sees(o.userData.mergedRoom as string | undefined); return; }
           if (WALL.test(o.name)) {
             const mv = mergedViewOf(o);
