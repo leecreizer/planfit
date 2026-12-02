@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { buildHouse3D } from '@floorplan/house3d';
 import { cellOutline, inside, largestRect } from './houseKitchen';
+import { roomCeiling } from './houseCeil';
 import type { HouseInfo, P2 } from './house';
 
 /** 문 자리 바닥 — 문을 밀어서 여는 쪽 방(문짝이 넘어가는 방의 반대편)이 문 자리(문 폭 × 벽 두께)를 다 갖는다. 방 다각형은 벽 중심선이라 문 자리 바닥이 벽 한가운데에서
@@ -54,8 +55,10 @@ type Surf = { map: string; size: number[] };
 /** 마감 — 사용자 2026-11-20 「바닥엔 마루」 → 「욕실 바닥과 벽에 타일, 현관은 바닥에 타일, 나머지 일반 공간의 벽은 하얀색 페인트」.
  *  바닥: 마루(고른 바닥재) · 물 쓰는 곳 · 바깥 공간(욕실 · 현관 · 발코니 · 다용도실)은 바닥 타일
  *  벽: 욕실은 벽 타일 · 나머지는 흰 페인트(벽지를 고르면 그 벽지) */
-export type HouseSurf = { floor?: Surf; wallOf?: (space: WallSpace, key: string) => Surf | undefined; tileFloor?: Surf; tileWall?: Surf };
+export type HouseSurf = { floor?: Surf; wallOf?: (space: WallSpace, key: string) => Surf | undefined; tileFloor?: Surf; tileWall?: Surf; /** 테라스(난간 달린 바깥 공간) 바닥 — 회색 타일 */ terraceFloor?: Surf };
 const TILE_FLOOR = new Set(['bath', 'balcony', 'utility', 'entry']);
+/** 이름으로 보는 타일 바닥 — 종류는 기타지만 물 · 바깥 공기가 닿는 곳(실외기실 · 보일러실 · 세탁실 · 창고). 사용자 2026-12-01 「마루바닥 외의 바닥은 회색 타일을 배치하라고」 */
+const TILE_NAME = /실외기|보일러|세탁|창고|다용도|발코니|베란다|테라스|욕실|화장실|파우더|현관/;
 const TILE_WALL = new Set(['bath']);
 /** 흰 페인트 — 벽지를 고르지 않은 벽 */
 const PAINT = '#f6f6f4';
@@ -68,6 +71,12 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   const marks = g.getObjectByName('plan-marks');
   if (marks) marks.visible = false;      // 도면 표기(문 · 창 기호 · 방 이름)는 위에서 볼 때만 — 우선 숨김
   const rooms = h.rooms.filter((r) => !r.blocked);
+  // 테라스 — 난간(rail 벽)이 둘레에 붙은 방. 지붕 없는 바깥 공간이라 천장 · 그림자 지붕판을 덮지 않고 바닥은 회색 타일
+  //   사용자 2026-12-01 「테라스 공간도 만들어」 · 「낮은 유리벽으로 1500mm높이로」 · 「바닥 타일 재질도 회색 타일로 바꾸고」
+  const rails = h.walls.filter((w) => (w as { rail?: boolean }).rail);
+  const segDist = (p: [number, number], a: P2, b: P2) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / L2)); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t); };
+  const openAir = new Set(rooms.filter((r) => r.kind === 'balcony' && rails.some((w) => { const m: [number, number] = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2]; return r.poly.some((p, i) => segDist(m, p, r.poly[(i + 1) % r.poly.length]) <= w.t / 2 + 150); })).map((r) => r.id));
+  g.userData.openAir = [...openAir];
   const roomById = new Map(rooms.map((r) => [r.id, r]));
   // 주방이 든 방(엔진 방 가운데가 든 방) — 가장 촘촘하게 굽는다
   const kc: [number, number] = [at.x + d.room.w / 2, at.z + d.room.d / 2];
@@ -137,8 +146,8 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   const floorOf = (rid: string): { mat: THREE.MeshStandardMaterial; size: number[] } | null => {
     const r = roomById.get(rid);
     if (!r) return null;
-    const sf = TILE_FLOOR.has(r.kind) ? surf?.tileFloor : surf?.floor;
-    return sf ? { mat: texMat(sf, TILE_FLOOR.has(r.kind) ? 0.35 : 0.55), size: sf.size } : null;
+    const tile = TILE_FLOOR.has(r.kind) || openAir.has(rid) || TILE_NAME.test(r.name ?? ''), sf = openAir.has(rid) ? surf?.terraceFloor ?? surf?.tileFloor : tile ? surf?.tileFloor : surf?.floor;
+    return sf ? { mat: texMat(sf, tile ? 0.35 : 0.55), size: sf.size } : null;
   };
   /** 방 벽 — 욕실은 벽 타일, 나머지는 고른 벽지(주방이 든 방 = 부엌 · 거실 = 거실 · 나머지 = 벽 너머 공간 고르기) 또는 흰 페인트 */
   const wallMatOf = (rid: string): { mat: THREE.MeshStandardMaterial; size: number[] | null } | null => {
@@ -331,12 +340,10 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   });
   // 천장 — 방마다 한 장(방 모양 그대로, 아래를 본다), 높이 H. 이름 'ceiling' 이라 위에서 내려다보면 화면에서 숨는다(scene)
   const cm = new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.9, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
+  //   우물천장 · 커튼박스를 고른 방은 그 모양대로(houseCeil.ts — 판에 구멍 · 홈, 위로 판 면들)
   for (const r of rooms) {
-    const shape = new THREE.Shape(r.poly.map((p) => new THREE.Vector2((p[0] - at.x) * S, (p[1] - at.z) * S)));
-    const c = new THREE.Mesh(new THREE.ShapeGeometry(shape), cm);
-    c.rotation.x = Math.PI / 2; c.position.y = H * S;
-    c.name = 'ceiling'; c.castShadow = c.receiveShadow = true; c.userData.houseRoom = r.id; c.userData.lmCell = cellOf(r.id); c.userData.lmGroup = groupOf(r.id); c.userData.lmFar = farOf(r.id); c.userData.lmRank = rankOf(r.id);
-    g.add(c);
+    if (openAir.has(r.id)) continue;   // 테라스는 하늘이 열려 있다
+    for (const c of roomCeiling(h as HouseInfo, r, d.houseCeil?.[r.id], at, H, cm, (c) => { c.userData.houseRoom = r.id; c.userData.lmCell = cellOf(r.id); c.userData.lmGroup = groupOf(r.id); c.userData.lmFar = farOf(r.id); c.userData.lmRank = rankOf(r.id); })) g.add(c);
   }
   // 방이 없는 자리(벽 사이 틈 · 트인 통로 위 벽 두께 띠 · 이름 없는 칸)도 덮는 바탕 천장 — 집 안 바닥과 같은 사각형들, 방 천장보다 2mm 위.
   //   라이트맵도 받는다(성기게) — 예전엔 안 받아 트인 통로 위 띠만 실시간 빛으로 그려져 양옆 방 천장과 밝기가 끊겼다(사용자 2026-11-20).
@@ -347,6 +354,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   for (const f of h.floor ?? []) {
     const xs = f.map((p) => p[0] - at.x), zs = f.map((p) => p[1] - at.z);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    if (openAir.has(roomAt((x0 + x1) * S / 2, (z0 + z1) * S / 2)?.id ?? '')) continue;   // 테라스 위 바탕 천장도 없음(사용자 2026-12-01 「테라스에는 천장이 없어」)
     const c = new THREE.Mesh(new THREE.PlaneGeometry((x1 - x0) * S, (z1 - z0) * S), cm);
     c.rotation.x = Math.PI / 2; c.position.set((x0 + x1) * S / 2, (H + 2) * S, (z0 + z1) * S / 2);
     c.name = 'ceiling'; c.castShadow = c.receiveShadow = true; c.userData.lmFar = true;
@@ -359,12 +367,18 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   //   (복도 벽 위 끝에 빛 점선 — 사용자 2026-11-19 그림의 빨간 원). 엔진 방의 지붕판(room3d)은 부엌만 덮어 집 모드에선 나머지 방이 비었다 — 집 전체를 두께 200 판으로
   {
     const xs = h.walls.flatMap((w) => [w.a[0], w.b[0]]), zs = h.walls.flatMap((w) => [w.a[1], w.b[1]]);
-    if (xs.length) {
-      const x0 = Math.min(...xs) - at.x - 300, x1 = Math.max(...xs) - at.x + 300, z0 = Math.min(...zs) - at.z - 300, z1 = Math.max(...zs) - at.z + 300, T = 200;
-      const roof = new THREE.Mesh(new THREE.BoxGeometry((x1 - x0) * S, T * S, (z1 - z0) * S), new THREE.MeshBasicMaterial({ color: '#000', shadowSide: THREE.FrontSide }));
+    const T = 200, roofMat = new THREE.MeshBasicMaterial({ color: '#000', shadowSide: THREE.FrontSide });
+    const roofBox = (x0: number, z0: number, x1: number, z1: number) => {
+      const roof = new THREE.Mesh(new THREE.BoxGeometry((x1 - x0) * S, T * S, (z1 - z0) * S), roofMat);
       roof.position.set((x0 + x1) * S / 2, (H + 6 + T / 2) * S, (z0 + z1) * S / 2);
       roof.name = 'roof-shadow'; roof.castShadow = true; roof.receiveShadow = false;
       g.add(roof);
+    };
+    if (xs.length && !openAir.size) roofBox(Math.min(...xs) - at.x - 300, Math.min(...zs) - at.z - 300, Math.max(...xs) - at.x + 300, Math.max(...zs) - at.z + 300);
+    else if (xs.length) {
+      // 테라스가 있으면 테라스 위는 비운다 — 집 안 바닥 칸 · 테라스 아닌 방의 가장 큰 네모를 벽 두께만큼(300) 넓혀 덮는다
+      for (const f of h.floor ?? []) { const fx = f.map((p) => p[0] - at.x), fz = f.map((p) => p[1] - at.z); roofBox(Math.min(...fx) - 300, Math.min(...fz) - 300, Math.max(...fx) + 300, Math.max(...fz) + 300); }
+      for (const r of rooms) { if (openAir.has(r.id)) continue; const R = largestRect(r.poly); if (R) roofBox(R.x0 - at.x - 300, R.z0 - at.z - 300, R.x1 - at.x + 300, R.z1 - at.z + 300); }
     }
   }
   // ── 그리기 호출 줄이기(사용자 2026-11-25 「저사양에서의 최대성능 60프레임」 — 실측: 집 물체 1,016개가 한 장 CPU 시간의 70%, 삼각형은 2만 8천뿐).

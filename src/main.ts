@@ -1,9 +1,10 @@
 // 부엌 셀프 설계 — 단계 패널 · 자동 배치 · 3D · 평면도를 잇는다
-import { devact, devlog, recentActs } from './devlog';   // 개발 서버 기록(오류 · 3D 상태) — 다른 모듈보다 먼저
+import { devact, devlog, recentActs } from './devlog';
+import { startPerfLog } from './perfLog';   // 개발 서버 기록(오류 · 3D 상태) — 다른 모듈보다 먼저
 import { houseAround } from './houseScene';
 import { HouseEditView } from './houseEditor';
 import { readPlanFile, startPlanRead } from './planUpload';
-import { mergeMarks, readBathsImage, readKitchenImage, readShaftsImage } from './houseRead';
+import { mergeMarks, pixelsOfUrl, readBathsImage, readKitchenImage, readKitchenPx, readShaftsImage } from './houseRead';
 import { playBuild3d, previewBuild3d, type BuildStage } from './buildAnim';
 import { disposeTree } from './dispose';
 import { guessHouseImage } from './houseGuess';
@@ -11,8 +12,9 @@ import { houseDevices } from './houseDevices';
 import { houseWardrobes, setWardrobeOpen } from './houseWardrobe';
 import { initWardUi, pickWardPart, renderWardPanel, unpickWard, wardPrompt, WARD_EXAMPLES } from './houseWardUi';
 import { houseLampFx } from './houseLights';
-import { kitchenOf, kitchenRoomOf, kitchenHouse } from './houseKitchen';
-import type { HouseInfo } from './house';
+import { isSubKitchenMarks, kitchenOf, kitchenRoomOf, kitchenHouse, marksIn, subKitchenCandidates, subKitchenOf, subKitchenRooms } from './houseKitchen';
+import { windowEdges } from './houseCeil';
+import type { HouseInfo, KitchenMarks } from './house';
 import { applyNonStandard, autoPlan, upperBottomOf, FRIDGE_SPEC, fridgeSpec, STYLE_LABEL, widthsOf, wallBlocks, BASE_D, WALL_D, CORNER_D, COUNTER_D, type Candidate, type Frame, type Item } from './autoplan';
 import { buildKitchen, buildSplashes, setDoors, type KitchenObj } from './kitchen3d';
 import { splashLayout } from './splash';
@@ -26,7 +28,7 @@ import { INLET_INFO, MEP_ASSUME, SYS_COLOR, SYS_LABEL, SYS_LIST, mepAim, mepOf, 
 import { buildMep3d } from './mep3d';
 import {
   FIX_LABEL, FRIDGE_COLORS, ISLAND_LIMITS, ISLAND_STYLES, SPLASH_DEFAULT, LIVING_LIMITS, OPENING_INFO, livingOf, nextWall, prevWall, viewWalls, wallName, clampOpening, nearestWall, wallFrame, loadDesign, anyWallName, isKitchenWall, nearestAnyWall, wallLine, wallRun, wallPoint, newId, type AnyWall, type InletKey, newOpening, saveDesign as storeDesign, wallLength, wallpaperOf,
-  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, houseSurfDefaults, HOUSE_TILE_FLOOR_ID, HOUSE_TILE_WALL_ID, type LampPos,
+  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, houseSurfDefaults, defaultDesign, HOUSE_GRAY_TILE, HOUSE_WHITE_TILE, type LampPos,
   type Clearance, type Design, type FixKey, type LayoutKind, type Opening, type OpeningKind, type StyleKind, type WallId, type WallSpace, type IslandStyle, type SplashCfg,
 } from './plan';
 import { buildRoom, liveOpening } from './room3d';
@@ -117,6 +119,7 @@ if (!cat.walls.some((x: { id: string }) => x.id === d.wallpaper)) d.wallpaper = 
 
 const stage = new Stage($('#three'));
 (window as any).__stage = stage;   // 콘솔·시험 도구용
+startPerfLog(stage as unknown as Parameters<typeof startPerfLog>[0]);   // 성능 기록 5초마다(.devlog/client.log 'perf') — 개발 서버 전용
 /* 3D 화면 지켜보기 — 2026-11-09 사용자 「3D 캔버스가 계속 날아간다」(헤드리스 시험에선 재현 안 됨). 쓰는 브라우저가 개발 서버로 직접 보낸다:
  * WebGPU 장치 끊김(three 는 끊기면 그리기를 영영 멈춘다) · 20초마다 3D 상태 · 3D 화면 크기 바뀜. 장치가 끊기면 화면에 다시 불러오기 안내 */
 {
@@ -255,7 +258,7 @@ function rebuildRoom() {
   const wallOf = (sp: WallSpace, k: string) => cat.walls.find((x: { id: string }) => x.id === wallpaperOf(d, sp, k));
   const ro = buildRoom(d, { floor, wallOf }, BASE);
   const fl = (id: string) => cat.floors.find((x: { id: string }) => x.id === id);
-  const hg = houseAround(d, { floor, wallOf, tileFloor: fl(HOUSE_TILE_FLOOR_ID), tileWall: fl(HOUSE_TILE_WALL_ID) }, BASE);           // 집 모드 — 부엌 둘레 집(도면 읽기 결과) · 방 바닥 마루 · 벽 벽지
+  const hg = houseAround(d, { floor, wallOf, tileFloor: HOUSE_GRAY_TILE, tileWall: HOUSE_WHITE_TILE, terraceFloor: HOUSE_GRAY_TILE }, BASE);           // 집 모드 — 부엌 둘레 집(도면 읽기 결과) · 방 바닥 마루 · 벽 벽지
   if (hg) ro.group.add(hg);
   const hd = houseDevices(d, () => stage.invalidate(true));          // 집 전체 설비의 실물 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)
   if (hd) ro.group.add(hd);
@@ -348,6 +351,37 @@ function tidyTallEps(c: Candidate) {
   }
   if (n) fixPoints(c);
 }
+/** 보조주방 장 — 주방 말고 주방 종류인 공간마다 자동 배치 첫 안을 부엌 묶음에 같이 그린다(보기 전용 · 고르기 · 편집은 주방만).
+ *  배치안은 설계가 같으면 다시 계산하지 않는다. 사용자 2026-11-30 「보조 주방에도 주방이 배치되도록해」 */
+const subPlanCache = new Map<string, Candidate | null>();
+async function addSubKitchens(into: THREE.Object3D) {
+  if (!d.house || !d.houseAt) return;
+  for (const room of subKitchenRooms(d.house)) {
+    const link = subKitchenOf(d.house, room.id, JSON.parse(JSON.stringify(d)) as Design);
+    if ('error' in link) { devlog('sub-kitchen', { room: room.id, error: link.error }); continue; }
+    const sd = link.design, key = JSON.stringify([room.id, sd.room, sd.openings, sd.fix, sd.walls, sd.layout, grade().series, sd.style]);
+    let c = subPlanCache.get(key);
+    if (c === undefined) {
+      // 보조주방은 작고 꺾인 공간이 많아 주방 규칙(냉장고 · 두 벽)으로는 배치안이 안 나올 때가 많다 — 도면대로 → 냉장고 없이 → 긴 벽부터 한 벽씩 차례로
+      //   (n9 다용도실 2,710 × 2,480: 두 벽 · 냉장고로는 0안, 한 벽 · 냉장고 없이 1안 — 2026-11-30)
+      const ws = ([0, 1, 2, 3] as WallId[]).filter((w) => wallLine(sd, w)).sort((a, b) => wallLength(sd.room, b) - wallLength(sd.room, a));
+      // 다용도실 보조주방(주방 종류 아닌 방 — 그림에 장이 있어서 보조주방이 된 것)은 냉장고 없이 먼저 — 도면에 그린 장만(u17 다용도실에 그리지 않은 냉장고가 섰다, 2026-12-02)
+      const plain = room.kind !== 'kitchen';
+      const tries: Partial<Design>[] = [...(plain ? [] : [{}]), { noFridge: true }, ...ws.map((w) => ({ noFridge: true, layout: 'walls' as LayoutKind, walls: [w] }))];
+      c = null;
+      for (const t of tries) { const got = autoPlan({ ...sd, ...t }, cat, grade().series, 1)[0]; if (got) { c = got; break; } }
+      // 쿡탑 없이 후드만 남은 안 — 후드를 뺀다(보조주방이 짧으면 쿡탑이 빠진다)
+      if (c && !c.items.some((x) => x.tag === 'hob')) c = { ...c, items: c.items.filter((x) => x.key !== 'hood') };
+      subPlanCache.set(key, c);
+    }
+    devlog('sub-kitchen', { room: room.id, name: room.name, size: [sd.room.w, sd.room.d], layout: sd.layout, walls: sd.walls, open: sd.openWall, ops: sd.openings.length, plan: c ? c.items.length : null });
+    if (!c || !sd.houseAt) continue;
+    const ko = await buildKitchen(c, sd, cat, grade(), d.door, undefined, true);
+    ko.group.name = 'kitchen-sub'; ko.group.userData.subKitchen = room.name || room.id;
+    ko.group.position.set((sd.houseAt.x - d.houseAt.x) / 1000, 0, (sd.houseAt.z - d.houseAt.z) / 1000);
+    into.add(ko.group);
+  }
+}
 async function rebuildKitchen() {
   const token = ++buildToken;
   devact('rebuild');
@@ -382,6 +416,7 @@ async function rebuildKitchen() {
   });
   // 식탁 · 의자 — 부엌 묶음에 같이(벽 숨김과 무관하게 늘 보임)
   k.group.add(await buildDining(d));
+  await addSubKitchens(k.group);
   if (token !== buildToken) return;
   kitchenVer++;
   stage.setKitchen(k.group);
@@ -3304,11 +3339,12 @@ $('#sel-door').addEventListener('click', () => {
   doorsAt = performance.now(); requestAnimationFrame(animDoors);
 });
 // 보기 · 실사 · 조명 · 후처리 · 성능 — 붙박이장 플래너와 같은 메뉴
+const ceilPop = $('#ceil-pop');
 const lookPop = $('#look-pop'), renderPop = $('#render-pop'), sunPanel = $('#sun-panel'), postPanel = $('#post-panel'), perfPop = $('#perf-pop'), mepPop = $('#mep-pop');
 const togglePop = (p: HTMLElement) => { const show = p.hidden; for (const x of [lookPop, renderPop, sunPanel, postPanel, perfPop, mepPop]) x.hidden = true; p.hidden = !show; if (show && p === postPanel) renderPost(); if (show && p === sunPanel) syncSliders(); };
 // 메뉴 단추는 그 메뉴 창이 열려 있거나 기본이 아닌 상태(재질+라인 · 실사 방식)가 켜져 있을 때만 검게 — 뭘 골랐는지 보이게(사용자 지시 2026-11-06).
 // 창은 여러 곳에서 열고 닫으므로 hidden 속성을 지켜본다
-const MENUS: [HTMLElement, HTMLElement][] = [[$('#t-look'), lookPop], [$('#t-path'), renderPop], [$('#t-sun'), sunPanel], [$('#t-post'), postPanel], [$('#t-perf'), perfPop], [$('#t-mep'), mepPop]];
+const MENUS: [HTMLElement, HTMLElement][] = [[$('#t-look'), lookPop], [$('#t-path'), renderPop], [$('#t-sun'), sunPanel], [$('#t-post'), postPanel], [$('#t-perf'), perfPop], [$('#t-mep'), mepPop], [$('#t-ceil'), ceilPop]];
 const menuOn = new Map<HTMLElement, boolean>();
 const paintMenus = () => { for (const [b, p] of MENUS) b.classList.toggle('on', !p.hidden || !!menuOn.get(b)); };
 const setMenuOn = (b: HTMLElement, on: boolean) => { menuOn.set(b, on); paintMenus(); };
@@ -3476,6 +3512,42 @@ function renderPost() {
   postPanel.append(reset);
 }
 $('#t-look').addEventListener('click', () => togglePop(lookPop));
+/* 천장 메뉴 — 방 · 거실 · 부엌마다 우물천장 · 커튼박스. 커튼박스는 창이 난 벽이 있는 방만(창 쪽에 생긴다).
+ *  사용자 2026-11-30 「방, 거실, 부엌에 우물천장, 커튼박스 등을 선택 추가반영되게해」 · 「커튼박스는 창문쪽에 생성되어야하는거 알지?」 */
+const CEIL_KINDS = new Set(['bed', 'living', 'kitchen', 'dress']);
+function ceilRooms() { return (d.house?.rooms ?? []).filter((r) => !r.blocked && CEIL_KINDS.has(r.kind)); }
+function setCeil(id: string, key: 'well' | 'box', on: boolean) {
+  const all = { ...(d.houseCeil ?? {}) }, c = { ...(all[id] ?? {}) };
+  if (on) c[key] = true; else delete c[key];
+  if (Object.keys(c).length) all[id] = c; else delete all[id];
+  d.houseCeil = Object.keys(all).length ? all : undefined;
+}
+function renderCeil() {
+  const box = $('#ceil-rooms'); box.textContent = '';
+  setMenuOn($('#t-ceil'), !!d.houseCeil && Object.keys(d.houseCeil).length > 0);
+  if (!d.house) { const p = document.createElement('div'); p.className = 'note'; p.textContent = '도면을 불러온 집에서 고를 수 있습니다'; box.append(p); return; }
+  for (const r of ceilRooms()) {
+    const row = document.createElement('div'); row.className = 'ceil-row';
+    const nm = document.createElement('span'); nm.textContent = r.name || (r.kind === 'bed' ? '방' : r.kind); row.append(nm);
+    const hasWin = windowEdges(d.house, r).length > 0;
+    for (const [key, label] of [['well', '우물천장'], ['box', '커튼박스']] as const) {
+      const b = document.createElement('button'); b.textContent = label;
+      b.classList.toggle('on', !!d.houseCeil?.[r.id]?.[key]);
+      if (key === 'box' && !hasWin) { b.disabled = true; b.title = '창이 난 벽이 없는 공간입니다'; }
+      b.addEventListener('click', () => { setCeil(r.id, key, !d.houseCeil?.[r.id]?.[key]); changed({ room: true }); renderCeil(); });
+      row.append(b);
+    }
+    box.append(row);
+  }
+}
+$('#t-ceil').addEventListener('click', () => { renderCeil(); togglePop(ceilPop); });
+ceilPop.querySelectorAll<HTMLElement>('[data-ceil-all]').forEach((b) => b.addEventListener('click', () => {
+  const k = b.dataset.ceilAll as 'well' | 'box' | 'none';
+  if (!d.house) return;
+  if (k === 'none') d.houseCeil = undefined;
+  else for (const r of ceilRooms()) if (k === 'well' || windowEdges(d.house, r).length) setCeil(r.id, k, true);
+  changed({ room: true }); renderCeil();
+}));
 $('#t-path').addEventListener('click', () => togglePop(renderPop));
 // 화면 설정(보기 · 평면도 표시) — 이 브라우저에 저장하고 다음에 열면 그대로
 const VIEW_KEY = 'kitchen-planner.view';
@@ -3679,9 +3751,19 @@ document.querySelectorAll<HTMLElement>('[data-pz]').forEach((b) => b.addEventLis
   plan.render(d, current);
 }
 // 도면 편집(집 모드에서만 단추가 보임) — 도면 생성기의 편집기를 그대로(houseEditor.ts). 2D 로 크게 열고, 적용 · 닫기 때 고친 도면으로 다시 가져온다
+/** 주방을 못 찾은 도면 — 집은 읽었으니 도면 편집으로 띄워 주방이 될 공간을 고르게 한다(이름을 「주방」으로 → 「부엌에 적용」이면 그때 부엌을 놓는다).
+ *  예전엔 주방을 못 찾으면 불러오기 전체가 멈춰 집도 안 생겼다(사용자 2026-11-30 「새로운 도면을 열면 왜 주방가구 배치를 못하지?」 → 「진행해」) */
+let pendingHouse: { h: HouseInfo; img?: string; fresh: boolean } | null = null;
 const houseEdit = new HouseEditView({
-  box: $('#plan-box'), house: () => d.house ?? null, img: () => d.houseImg,
-  apply: async (h) => { await importHouse(h, d.houseImg); },
+  box: $('#plan-box'), house: () => pendingHouse?.h ?? d.house ?? null, img: () => pendingHouse?.img ?? d.houseImg,
+  apply: async (h) => {
+    const p = pendingHouse;
+    const r = await importHouse(h, p ? p.img : d.houseImg, undefined, p?.fresh ?? false);
+    if (!p) return;
+    if (r.error) { pendingHouse = { ...p, h: r.house ?? h }; say(`${r.error} — 주방이 될 공간을 눌러 이름을 「주방」으로 정해 주세요`); setTimeout(() => say(null), 8000); return; }
+    pendingHouse = null;
+    say(cands.length ? '주방을 정해 부엌을 배치했습니다' : r.notes[0]); setTimeout(() => say(null), cands.length ? 4000 : 12000);
+  },
   changed: (open) => { $('#pz-edit').classList.toggle('on', open); if (!open) plan.render(d, current); },
 });
 $('#pz-edit').addEventListener('click', () => {
@@ -3973,7 +4055,9 @@ async function applySnapshot(s: Snapshot, record: boolean) {
 /** 도면 읽기 결과(집)를 불러온다 — 주방 방 → 엔진 공간 · 도면 부엌 기호 → 배치 손잡이 → 자동 배치 1안. 불러오기 전 설계는 되돌리기 한 단계로 남는다.
  *  사용자 2026-11-17 「도면생성 기능의 공간을 가져와서 부엌을 자동으로 배치」 */
 /** pre — 부엌 쪽 그림 읽기를 이미 한 집(도면 읽기 작업자)이면 그 알림 글. 있으면 그림을 다시 읽지 않는다 */
-async function importHouse(h: HouseInfo, img?: string, pre?: string[]): Promise<{ notes: string[]; error?: string }> {
+/** fresh — 지금 설계(붙박이장 고른 것 · 조명 · 식탁 자리 · 마감 · 가전 · 옮긴 설비 등)를 바탕으로 쓰지 않고 기본 설계에서 새로 만든다(「새로 생성」).
+ *  기본(fresh 아님)은 예전처럼 지금 설계 위에 집만 바꿔 끼운다 — 그래서 같은 도면을 다시 불러와도 앞서 고른 것이 그대로 남았다(사용자 2026-11-30) */
+async function importHouse(h: HouseInfo, img?: string, pre?: string[], fresh = false): Promise<{ notes: string[]; error?: string; house?: HouseInfo }> {
   // 도면 그림이 있으면 부엌을 그림에서 다시 읽는다(상판 줄 · 반도형 길이 · 싱크 · 쿡탑 · 냉장고 자리) — 도면 읽기 표시보다 우선, 못 찾은 것은 도면 읽기 것(houseRead)
   const readNotes: string[] = [];
   // AI 없이 — 이름 없는 방을 바닥 색으로, 주방 · 거실을 쿡탑 기호로 가린다(이미 이름 · 주방이 있으면 그대로)
@@ -3981,7 +4065,7 @@ async function importHouse(h: HouseInfo, img?: string, pre?: string[]): Promise<
   if (img && !pre) { const gs = await guessHouseImage(h, img); h = gs.house; readNotes.push(...gs.notes); }
   if (img && !pre) {
     const k = kitchenRoomOf(kitchenHouse(h).house);
-    const rd = k ? await readKitchenImage(h, img, k.rect) : null;
+    const rd = k && !h.render ? await readKitchenImage(h, img, k.rect) : null;   // 3D 렌더 그림은 houseRender 가 이미 읽었다
     if (rd) { h = { ...h, marks: mergeMarks(h.marks, rd.marks) }; readNotes.push(...rd.notes); }
     // 설비 공간(X 상자) — 공용 배기 덕트 자리의 근거(houseKitchen 집 구조 → 설비 인입점)
     const sh = await readShaftsImage(h, img);
@@ -3990,14 +4074,36 @@ async function importHouse(h: HouseInfo, img?: string, pre?: string[]): Promise<
     const wet = new Set(await readBathsImage(h, img));
     if (wet.size) { h = { ...h, rooms: h.rooms.map((r) => (wet.has(r.id) ? { ...r, kind: 'bath' as const, name: '욕실' } : r)) }; readNotes.push(`바닥 색으로 욕실 ${wet.size}칸을 알아봤습니다`); }
   }
-  const r = kitchenOf(h, JSON.parse(JSON.stringify(d)) as Design, { fromImage: readNotes.length > 0 });
-  if ('error' in r) { say(r.error); setTimeout(() => say(null), 4000); return { notes: [], error: r.error }; }
+  const r = kitchenOf(h, fresh ? defaultDesign() : JSON.parse(JSON.stringify(d)) as Design, { fromImage: readNotes.length > 0 });
+  if ('error' in r) { say(r.error); setTimeout(() => say(null), 4000); return { notes: readNotes, error: r.error, house: h }; }   // house — 그림으로 방 종류까지 가린 집(주방 고르기 편집에 띄운다)
   r.notes.unshift(...readNotes);
+  // 보조주방 — 주방 말고 주방 종류인 공간마다 그 안에 그려진 부엌 기호를 읽어 둔다(그림 모양대로 장을 놓게). 그리기는 rebuildKitchen(addSubKitchens)
+  if (r.design.house) {
+    // 주방 종류인 방은 그대로 보조주방, 다용도실 · 이름 없는 칸은 그림에 상판 + 싱크 · 쿡탑이 있을 때만(isSubKitchenMarks) — 사용자 2026-12-02 「다용도실에 부엌장이 있으면 거기도 주방으로」
+    const H0 = r.design.house, sm: Record<string, KitchenMarks> = {};
+    const px = img && !h.render ? await pixelsOfUrl(img) : null;   // 그림은 한 번만 푼다(방마다 풀면 느리다)
+    for (const room of subKitchenCandidates(H0)) {
+      let m: KitchenMarks | null = null;
+      if (h.render) {   // 3D 렌더 그림 — houseRender 가 찾은 두 번째 이후 상판 무리 중 그 방 안의 것
+        const k = h.render.kitchens.slice(1).find((q) => { const p = q.counter.flat(); return p.length && marksIn(q, room.poly).counter.length > 0; });
+        if (k) m = marksIn(k, room.poly);
+      } else if (px) {
+        const xs = room.poly.map((q) => q[0]), zs = room.poly.map((q) => q[1]);
+        m = marksIn(readKitchenPx(px, H0, { x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) }).marks, room.poly);
+      }
+      if (m && (room.kind === 'kitchen' || isSubKitchenMarks(m))) sm[room.id] = m;
+    }
+    if (Object.keys(sm).length) r.design.house = { ...H0, subMarks: sm };
+    const subs = subKitchenRooms(r.design.house);
+    if (subs.length) r.notes.push(`보조주방 ${subs.length}곳(${subs.map((x) => x.name || '이름 없음').join(' · ')})에도 장을 놓았습니다${Object.keys(sm).length ? ' — 도면에 그려진 모양대로' : ''}`);
+  }
   houseSurfDefaults(r.design);   // 집 모드 기본 마감 — 바닥 마루 · 벽 벽지(비어 있을 때만)
   // 도면 그림 — 평면도 겹쳐 보기용(없으면 빼서 예전 집 그림이 남지 않게)
   if (img) r.design.houseImg = img; else delete r.design.houseImg;
   await applySnapshot({ design: r.design, plan: null }, true);
   if (!current && cands[0]) { current = cands[0]; robotWant = robotsOf(current); renderCands(); renderRunLen(); plan.render(d, current); await rebuildKitchen(); commit(); }
+  // 배치안이 하나도 안 나오면 빈 부엌이 된다 — 왜인지 알린다(주방으로 정한 공간이 거실까지 합쳐진 큰 공간 · 돌출이 많은 공간)
+  if (!cands.length) r.notes.unshift('이 주방 공간에는 장을 놓을 배치안을 만들지 못했습니다 — 도면 편집에서 가름선으로 주방 범위를 나누거나 다른 공간을 「주방」으로 정해 주세요');
   const warn = [...r.notes, ...(current?.warnings ?? [])];
   // 알림은 부른 쪽이 띄운다 — 여기서 길게 띄우면 3D 생성 애니메이션을 가린다(도면 불러오기는 끝난 뒤 한 줄로 알린다)
   if (warn.length && !buildHide) { say(warn.join(' · ')); setTimeout(() => say(null), 6000); }
@@ -4072,7 +4178,10 @@ $('#f-save').addEventListener('click', () => void saveFile());
 $('#f-bom').addEventListener('click', saveBom);
 $('#f-open').addEventListener('click', () => $<HTMLInputElement>('#f-input').click());
 // 도면 불러오기 — 평면도 그림 → 도면 생성기 읽기(planUpload.ts) → 집 → 그 공간에 부엌 배치. 공간 구조(크기 · 모양)로 만드는 것과 따로
-$('#f-plan').addEventListener('click', () => $<HTMLInputElement>('#f-plan-input').click());
+// 「새로 생성」 — 같은 파일 고르기 창을 쓰고, 고른 그림을 지금 설계와 상관없이 기본 설계에서 새로 만든다
+let planFresh = false;
+$('#f-plan').addEventListener('click', () => { planFresh = false; $<HTMLInputElement>('#f-plan-input').click(); });
+$('#f-plan-new').addEventListener('click', () => { planFresh = true; $<HTMLInputElement>('#f-plan-input').click(); });
 // AI 읽기 체크 — 기본 끔. 켜면 도면 글자(방 이름 · 치수 숫자)를 AI 로 읽는다(사용자 2026-11-19 「퀄리티나 정확도가 떨어지면 AI모델 사용 체크해서 사용하게하자 기본은 사용 안하는거야」)
 {
   const cb = $<HTMLInputElement>('#f-plan-ai'); cb.checked = planAiOn();
@@ -4080,13 +4189,16 @@ $('#f-plan').addEventListener('click', () => $<HTMLInputElement>('#f-plan-input'
 }
 $<HTMLInputElement>('#f-plan-input').addEventListener('change', (e) => {
   const inp = e.target as HTMLInputElement, f = inp.files?.[0]; inp.value = '';
-  if (f) void loadPlanImage(f);
+  if (f) void loadPlanImage(f, planFresh);
+  planFresh = false;
 });
 /** 도면 글자를 AI 로 읽을지 — 기본 끔. 「도면 불러오기」 옆 「AI 읽기」 체크(localStorage kp.planAI) */
 function planAiOn(): boolean { try { return localStorage.getItem('kp.planAI') === '1'; } catch { return false; } }
-async function loadPlanImage(f: Blob): Promise<{ notes: string[]; error?: string }> {
+async function loadPlanImage(f: Blob, fresh = false): Promise<{ notes: string[]; error?: string }> {
   // 생성 과정은 3D 화면에서만 보여 준다(사용자 2026-11-19 「도면 불러오기를 왜 2D 이미지를 보여주고 스캔하는것처럼 처리하고 있지? 3D 화면에서 공간을 생성하라니까」).
   //   읽는 동안: 3D 화면으로 바꾸고 이전 장면(방 · 부엌)을 비운다. 결과가 나오면: 새 장면을 숨긴 채 올린 뒤 buildAnim 이 벽부터 차례로 드러낸다
+  pendingHouse = null;   // 새 도면 — 앞 도면의 주방 고르기는 버린다
+  if (houseEdit.open) await houseEdit.close(false);
   if ($('#viewport').classList.contains('v2d')) setDim(false);
   const oldRoom = stage.room?.group, oldKit = stage.kitchen;
   const showOld = () => { if (stage.room?.group === oldRoom && oldRoom) oldRoom.visible = true; if (stage.kitchen === oldKit && oldKit) oldKit.visible = true; if (stage.room?.group) stage.room.group.visible = true; if (stage.kitchen) stage.kitchen.visible = true; stage.invalidate(true); };
@@ -4120,13 +4232,25 @@ async function loadPlanImage(f: Blob): Promise<{ notes: string[]; error?: string
       const rd = await job.done;
       r = { house: rd.house, img: job.img, warnings: job.warnings }; preNotes = rd.notes;
     } else r = await readPlanFile(f, (s) => say(s), planAiOn());
-    const res = await importHouse(r.house, r.img, preNotes);
+    const res = await importHouse(r.house, r.img, preNotes, fresh);
+    // 도면 읽기 결과를 개발 기록에 — 사용자 화면에서 「인식이 잘 안 된다」를 그림 없이도 짚을 수 있게(벽 · 방 수 · 방 종류 · 경고)
+    devlog('plan-import', { file: (f as File).name ?? '', walls: r.house.walls.length, rooms: r.house.rooms.length, kinds: r.house.rooms.reduce((m: Record<string, number>, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {}), scale: r.house.scale, img: r.house.img, ok: !res.error, error: res.error, notes: [...r.warnings, ...res.notes].slice(0, 8) });
     if (pv && !res.error) await stage.precompile([stage.room?.group, stage.kitchen]);   // 본 장면 셰이더 미리 준비(미리 보기가 도는 동안)
     if (pv) await pv.wallsDone;                 // 벽 · 문 · 창이 다 설 때까지(대개 이미 끝났다)
     const from = endPreview();
     buildHide = false;
     if (res.error) {   // 읽기 단계 경고(AI 실패 등)가 원인일 때가 많다 — 같이 보여 준다
       showOld();
+      // 집(벽)은 읽었는데 주방만 못 찾았으면 — 도면 편집을 열어 주방이 될 공간을 고르게 한다
+      if (res.house && res.house.walls.length >= 4 && res.house.rooms.length) {
+        pendingHouse = { h: res.house, img: r.img, fresh };
+        if (houseEdit.open) await houseEdit.close(false);
+        setDim(true);
+        await houseEdit.show();
+        const m = '주방을 찾지 못했습니다 — 도면 편집에서 주방이 될 공간을 눌러 이름을 「주방」으로 정한 뒤 편집을 닫으면(부엌에 적용) 부엌을 배치합니다';
+        say(m); setTimeout(() => say(null), 15000);
+        return { notes: r.warnings, error: m };
+      }
       const m = r.warnings.length ? `${res.error} · ${r.warnings[0]}` : res.error;
       say(m); setTimeout(() => say(null), 10000);
       return { notes: r.warnings, error: m };

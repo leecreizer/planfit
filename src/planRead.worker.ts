@@ -40,7 +40,7 @@ ctx.onmessage = (e) => {
     const notes: string[] = [];
     const gs = guessHousePx(px, h); h = gs.house; notes.push(...gs.notes);
     const k = kitchenRoomOf(kitchenHouse(h).house);
-    const rd = k ? readKitchenPx(px, h, k.rect) : null;
+    const rd = k && !h.render ? readKitchenPx(px, h, k.rect) : null;   // 3D 렌더 그림은 그림 찾기(houseRender)가 이미 부엌 기호를 넣었다
     if (rd) { h = { ...h, marks: mergeMarks(h.marks, rd.marks) }; notes.push(...rd.notes); }
     const sh = readShaftsPx(px, h);
     if (sh.length) h = { ...h, shafts: sh };

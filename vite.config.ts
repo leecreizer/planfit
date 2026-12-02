@@ -25,12 +25,28 @@ function storageAssets(): Plugin {
     },
   };
 }
+const LAN = !!process.env.PLANFIT_LAN;
+/** 사내망으로 열었을 때 — 이 PC 가 아닌 곳에서 온 AI 중계 요청(키를 쓴다)은 막는다. 화면 · 개발 기록(/api/devlog)은 그대로 */
+function lanGuard(): Plugin {
+  return {
+    name: 'lan-guard',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const from = req.socket.remoteAddress ?? '';
+        const local = /^(127\.|::1$|::ffff:127\.)/.test(from);
+        if (!local && /^\/api\/ai(\?|$|\/)/.test(req.url ?? '')) { res.statusCode = 403; res.end('AI 중계는 이 PC 에서만'); return; }
+        next();
+      });
+    },
+  };
+}
 // node_modules 는 다른 프로젝트 설치본을 연결(junction)해 쓸 수 있다 — 실제 위치도 읽기 허용. three 0.186 · vite 6
 export default defineConfig(({ mode }) => ({
   base: './',
   // 도면 읽기 프로젝트(옆 폴더 floorplan)의 집 3D 를 그대로 가져다 쓴다 — 고치는 곳은 그쪽 하나(사본 안 만듦)
   resolve: { alias: { '@floorplan': resolve(__dirname, '../floorplan/src'), '@storage': resolve(__dirname, '../storage-planner/src') }, dedupe: ['three'] },   // three 는 한 벌만(두 벌이면 add 가 「THREE.Object3D 아님」)
-  server: { port: 5250, strictPort: true, host: '127.0.0.1', fs: { allow: ['.', '../floorplan/src', '../storage-planner/src', realpathSync('node_modules')] } },
+  // PLANFIT_LAN=1 이면 사내망에도 연다(노트북 브라우저에서 이 PC 개발 서버로 — 사용자 2026-12-02 노트북 성능 확인). 그때도 AI 중계는 이 PC 에서만(lanGuard)
+  server: { port: 5250, strictPort: true, host: LAN ? '0.0.0.0' : '127.0.0.1', fs: { allow: ['.', '../floorplan/src', '../storage-planner/src', realpathSync('node_modules')] } },
   build: { target: 'es2022' },
   // 의존성 캐시는 이 프로젝트 안에 — node_modules 를 다른 프로젝트와 같이 쓰므로 기본 위치면 서로 덮는다
   cacheDir: '.vite-cache',
@@ -38,5 +54,5 @@ export default defineConfig(({ mode }) => ({
   optimizeDeps: { exclude: ['@meimu/mutracer'] },
   // 프롬프트 AI 해석(Claude · Gemini · GPT) 중계 — 키는 .env.local(서버 쪽)에만
   // 개발 서버 기록 — 쓰는 브라우저가 보낸 오류 · 3D 상태를 .devlog/client.log 로
-  plugins: [aiProxy(mode, process.cwd()), devLog(process.cwd()), storageAssets()],
+  plugins: [lanGuard(), aiProxy(mode, process.cwd()), devLog(process.cwd()), storageAssets()],
 }));

@@ -9,6 +9,7 @@
 import type { HouseInfo, HouseRoom, P2 } from './house';
 import { cellOutline, inside, wallsOnLine } from './houseKitchen';
 import { dilate, erode, holesOf, label8, mergeMarks, pxMap, readKitchenPx, type Px } from './houseRead';
+import { readRenderKitchens } from './houseRender';
 
 type Rect = { x0: number; z0: number; x1: number; z1: number };
 
@@ -102,8 +103,19 @@ export function guessHousePx(img: Px, h0: HouseInfo): { house: HouseInfo; notes:
   if (h.rooms.some((r) => r.kind === 'kitchen')) return { house: h, notes };
 
   // ② 쿡탑 기호 → ③ 주방 범위
-  const seed = findHob(img, h);
-  if (!seed) { notes.push('쿡탑 기호(⊗⊗)를 찾지 못해 주방 자리를 알 수 없습니다 — 설정에서 「AI 로 도면 글자 읽기」를 켜고 다시 불러오면 방 이름으로 찾습니다'); return { house: h, notes }; }
+  let seed = findHob(img, h);
+  // 쿡탑 기호가 없으면 3D 렌더 평면도(실사 그림)로 보고 상판 · 쿡탑 · 싱크를 그림에서 찾는다(사용자 2026-11-30 「새로운 도면을 열면 왜 주방가구 배치를 못하지?」)
+  let render: ReturnType<typeof readRenderKitchens> | null = null;
+  if (!seed) {
+    render = readRenderKitchens(img, h);
+    const k0 = render.kitchens[0];
+    if (k0) {
+      const all = k0.marks.counter.flat();
+      seed = k0.marks.hob ?? k0.marks.sink ?? [Math.round(all.reduce((t, p) => t + p[0], 0) / all.length), Math.round(all.reduce((t, p) => t + p[1], 0) / all.length)];
+      h = { ...h, render: { kitchens: render.kitchens.map((k) => k.marks) } };
+    } else render = null;
+  }
+  if (!seed) { notes.push('쿡탑 기호(⊗⊗)도 상판 그림도 찾지 못해 주방 자리를 알 수 없습니다 — 도면 편집에서 주방이 될 공간 이름을 「주방」으로 정해 주세요(또는 「AI 읽기」를 켜고 다시 불러오기)'); return { house: h, notes }; }
   const big = h.rooms.filter((r) => inside(r.poly, seed[0], seed[1])).sort((a, b) => areaOf(b.poly) - areaOf(a.poly))[0];
   if (!big) { notes.push('쿡탑 기호가 방 밖에 있어 주방 자리를 잡지 못했습니다'); return { house: h, notes }; }
   const REACH = 4500;
@@ -122,7 +134,7 @@ export function guessHousePx(img: Px, h0: HouseInfo): { house: HouseInfo; notes:
   const wl = ray(true, -1), wr = ray(true, 1), wt = ray(false, -1), wb = ray(false, 1);
   // 그림 읽기용 네모 — 벽이 없는 쪽은 넉넉히(3.5m)
   const R0: Rect = { x0: wl ?? seed[0] - 3500, x1: wr ?? seed[0] + 3500, z0: wt ?? seed[1] - 3500, z1: wb ?? seed[1] + 3500 };
-  const rd = readKitchenPx(img, h, R0);
+  const rd = render ? { marks: render.kitchens[0].marks } : readKitchenPx(img, h, R0);
   const marks = mergeMarks(h.marks, rd.marks), mp: P2[] = [...marks.counter.flat(), ...(marks.fridge ?? []), ...(marks.sink ? [marks.sink] : []), seed];
   const mb: Rect = { x0: Math.min(...mp.map((q) => q[0])), z0: Math.min(...mp.map((q) => q[1])), x1: Math.max(...mp.map((q) => q[0])), z1: Math.max(...mp.map((q) => q[1])) };
   // 트인 쪽 — 부엌 기호가 끝나는 데(쿡탑 쪽에서 적어도 상판 깊이 + 통로 1,900)
@@ -188,7 +200,7 @@ export function guessHousePx(img: Px, h0: HouseInfo): { house: HouseInfo; notes:
     for (const [lo, hi] of joined) splits.push(axis === 'x' ? [[c, lo], [c, hi]] : [[lo, c], [hi, c]]);
   }
   h = { ...h, rooms: h.rooms.flatMap((r) => (r === big ? made : [r])), marks, splits, labels, zones };
-  notes.push('쿡탑 기호로 주방 자리를 찾아 주방 · 거실을 나눴습니다(AI 없이) — 범위가 다르면 도면 편집에서 가름선을 옮겨 주세요');
+  notes.push(`${render ? '그림 속 상판 · 쿡탑 · 싱크로' : '쿡탑 기호로'} 주방 자리를 찾아 주방 · 거실을 나눴습니다(AI 없이) — 범위가 다르면 도면 편집에서 가름선을 옮겨 주세요`);
   return { house: h, notes };
 }
 

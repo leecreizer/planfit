@@ -16,6 +16,7 @@
         <button data-view="front" data-tip="정면"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 12h17M9.2 12v7.5M14.8 12v7.5"/></svg></button>
         <button id="t-doors" data-tip="문 열기"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 3.5h9v17H5z"/><path d="M14 3.5l5 2.5v16l-5-1.5"/><path d="M11.5 12h.01"/></svg></button>
         <button id="t-look" data-tip="보기"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        <button id="t-ceil" data-tip="천장 · 커튼박스"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 8h18"/><path d="M6 8v3h12V8"/><path d="M8.5 11v-1.5h7V11"/><path d="M3 8v12M21 8v12"/></svg></button>
         <button id="t-mep" data-tip="설비 보기"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5h7v9h10"/><path d="M3.5 4.5v6M20.5 13.5v6"/><path d="M14 16.5v-4"/><circle cx="14" cy="10.5" r="1.8"/></svg></button>
         <button id="t-path" data-tip="실사"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.8 5.2 5.2 1.8-5.2 1.8L11 17.5l-1.8-5.2L4 10.5l5.2-1.8z"/><path d="M18.5 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg></button>
         <button id="t-sun" data-tip="조명"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg></button>
@@ -39,6 +40,11 @@
         <button data-wallauto="off" class="on"><b>끔</b><small>벽을 저절로 숨기지 않음 (기본)</small></button>
         <button data-wallauto="between"><b>보는 곳 앞 벽</b><small>카메라와 화면 가운데 사이 벽만</small></button>
         <button data-wallauto="room"><b>방마다 카메라 쪽 벽</b><small>방 안을 들여다보는 쪽 벽을 모두</small></button>
+      </div>
+      <div id="ceil-pop" class="mode-pop" hidden>
+        <div class="sun-title">천장 <small>방마다 우물천장 · 커튼박스(창이 난 벽 쪽) — 도면 불러온 집에서</small></div>
+        <div class="mep-pop-acts"><button data-ceil-all="well" class="btn-mini light">모두 우물천장</button><button data-ceil-all="box" class="btn-mini light">모두 커튼박스</button><button data-ceil-all="none" class="btn-mini light">모두 끄기</button></div>
+        <div id="ceil-rooms" class="ceil-rooms"></div>
       </div>
       <div id="mep-pop" class="mode-pop" hidden>
         <div class="sun-title">설비 보기 <small>체크한 설비를 투시하듯 — 장 · 벽은 반투명 · 실시간에서만</small></div>
@@ -120,7 +126,8 @@
       <div class="file-bar">
         <button id="f-save" class="btn-mini light" title="설계 파일로 저장 (Ctrl+S) — 공간 · 구조 · 직접 고친 장까지">저장</button>
         <button id="f-open" class="btn-mini light" title="설계 파일 불러오기 (Ctrl+O)">불러오기</button>
-        <button id="f-plan" class="btn-mini light" title="도면 불러오기 — 평면도 그림을 올리면 도면 생성기로 집을 만들고 그 공간에 부엌을 배치합니다">도면 불러오기</button>
+        <button id="f-plan" class="btn-mini light" title="도면 불러오기 — 평면도 그림을 올리면 도면 생성기로 집을 만들고 그 공간에 부엌을 배치합니다 — 지금 고른 마감 · 붙박이장 · 조명 · 식탁 자리 등은 이어 받습니다">도면 불러오기</button>
+        <button id="f-plan-new" class="btn-mini light" title="새로 생성 — 평면도 그림을 올리면 지금 설계(마감 · 붙박이장 · 조명 · 식탁 자리 · 옮긴 설비 등)를 버리고 기본 설계에서 집 · 부엌을 새로 만듭니다">새로 생성</button>
         <label id="f-plan-ai-box" title="켜면 도면의 글자(방 이름 · 치수 숫자)를 AI 로 읽습니다. 기본은 끔 — 방 종류 · 주방 자리를 그림에서 찾습니다. 방이 잘못 나뉘거나 이름이 틀리면 켜고 다시 불러오세요" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="f-plan-ai">AI 읽기</label>
         <button id="f-bom" class="btn-mini light" title="견적 데이터(부품 목록) CSV — 장 원본 ID · 규격 · 도어 · 상판 · 벽 마감 · 가전 · 식탁">견적</button>
         <span class="fb-sep"></span>

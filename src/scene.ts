@@ -52,6 +52,7 @@ import { bakeSpaceAO, cancelSpaceAO, clearSpaceAO, provisionalSpaceAO, setKitche
 import { houseInsideBoxes, houseMerged, mergedViewOf, nearestSeg, roomsSeenFrom, syncMerged, type WallSeg } from './houseScene';
 import { houseLamps } from './houseLights';
 import { disposeTree, isShared, shared } from './dispose';
+import { perfSec } from './perfLog';   // 성능 기록(개발 서버 전용) — 그리기 순환 구간 시간
 type GPT = typeof import('./render/gpupt');
 let gpt: GPT | null = null;
 const loadGpt = () => import('./render/gpupt').then((m) => (gpt = m));
@@ -2220,9 +2221,11 @@ export class Stage {
 
   private frame() {
     // 카메라가 움직였으면(손 · 관성 · 코드로 옮긴 시점) 그린다
+    const pt0 = performance.now();
     let moved = this.controls.update();
     this.placeRingLabel();
     this.placeDims();
+    perfSec('카메라 · 치수표', performance.now() - pt0);
     const cam = this.camera;
     cam.updateMatrixWorld();
     // 시점이 실제로 움직였나(해상도 조절용) — 투영 행렬만 바뀐 것(화면 크기 · 해상도 바꿈)은 움직임이 아니다. 섞으면 해상도를 되돌린 장을
@@ -2235,6 +2238,7 @@ export class Stage {
     // 카메라 쪽 벽 · 천장 숨기기 — 그 벽에 붙은 장 · 상판 · 마감도 같이. 시점이 바뀌었거나 그릴 일이 있을 때만
     // (예전엔 가만히 있어도 매 틱 방 · 부엌을 훑었다 — 저사양 노트북에서 쉬는 동안에도 CPU 를 썼다)
     const cp = this.camera.position;
+    const pt1 = performance.now();
     if (this.room && (moved || this.wake > 0)) {
       const shown = new Map<number, boolean>();
       // 굽기도 층으로 숨긴다 — 장면은 그대로 두어야 다시 넘길 때(편집 뒤) 카메라 쪽 벽 · 천장이 빠지지 않는다(빠지면 빛이 샌다).
@@ -2421,8 +2425,11 @@ export class Stage {
         this.embeds.get(`bake|${this.stateKey()}`)?.setCamera(cam, this.controls.target, hid);
       }
     }
+    perfSec('벽 · 천장 숨김', performance.now() - pt1);
     // 설비 이름표 — 카메라 쪽 벽을 숨긴 뒤에 가려짐을 본다(움직였을 때만)
+    const pt2 = performance.now();
     this.placeMepLabels(moved);
+    perfSec('설비 이름표', performance.now() - pt2);
     // ⑤ 경로 추적 — 다 쌓이고 노이즈 제거까지 끝나면 같은 그림을 다시 내보내지 않는다(예전엔 매 프레임 FSR 확대 + 화면 복사)
     if (this.mode === 'gpupt') {
       if (this.wake > 0 || !gpt?.gpuPtDone()) { if (this.wake > 0) this.wake--; gpt?.renderGpuPt(); }
@@ -2446,11 +2453,15 @@ export class Stage {
       // 꺼진(밝기 0) 조명은 그림자 맵을 그리지 않는다 — 예전엔 천장 조명 「없음」이어도 메인 조명 그림자 맵(2048²)을 매 프레임 그렸다
       for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow && l.intensity > 0) l.shadow.needsUpdate = true; }
     }
+    const pt3 = performance.now();
     if (this.envJob) { if (this.raster.ready) this.envStep(); }
     else if (this.envDirty && this.raster.ready && performance.now() - this.envAt > 100) this.updateEnv();
     else if (this.spaceEnvTodo.length && this.mode === 'raster' && this.raster.ready && performance.now() - this.envAt > 30) this.captureSpaceEnv();
+    perfSec('환경맵 찍기', performance.now() - pt3);
     if (!this.raster.ready) return;
+    const pt4 = performance.now();
     this.withView(() => this.raster.render());
+    perfSec('그리기(제출)', performance.now() - pt4);
     this.renders++;
     // 사용자가 3D 를 돌리는 동안 이어서 그린 프레임 사이 간격 — 처음 열 때 모델을 읽느라 느린 프레임 · 쉬었다 다시 그린 첫 장(간격 0.25초 넘음)은 뺀다. 최근 90장
     const now = performance.now();

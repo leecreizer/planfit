@@ -1,0 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { scanPlan, buildHouse } from '@floorplan/planread/index';
+const [dir, n] = process.argv.slice(2);
+const [w, h] = readFileSync(`${dir}/${n}.size`, 'utf-8').trim().split(' ').map(Number);
+const px = { w, h, data: new Uint8ClampedArray(readFileSync(`${dir}/${n}.rgba`)) };
+const b = buildHouse(scanPlan(px), { dims: [], texts: {}, boxes: {} });
+const d = b.debug as { refitLog: string[]; roomsRaw: string[] };
+console.log('roomsRaw', d.roomsRaw.length); for (const r of d.roomsRaw) console.log('  ', r);
+console.log('refitLog', d.refitLog.length); for (const r of d.refitLog) console.log('  ', r.slice(0, 200));
+console.log('final rooms'); for (const r of b.house.rooms) console.log('  ', r.id, r.kind, r.name, Math.round(Math.min(...r.poly.map((p) => p[0]))), Math.round(Math.min(...r.poly.map((p) => p[1]))), Math.round(Math.max(...r.poly.map((p) => p[0]))), Math.round(Math.max(...r.poly.map((p) => p[1]))));

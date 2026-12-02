@@ -238,6 +238,8 @@ export interface Design {
   houseAt?: { x: number; z: number };
   /** 집 모드 방 붙박이장 — 방 id → 고른 장 종류(붙박이장 플래너 타입 id) · 도어 색. 없으면 기본(시그니처 기본형 · 첫 색). 사용자 2026-11-24 「수납장을 누르면 수납 관련 메뉴」 */
   houseWard?: Record<string, { typeId?: number; doorColorId?: number; /** 붙박이장 플래너 설계 그대로(칸 · 몸통 · 도어 한 짝씩 색 · 액세서리 · EP) */ design?: WardDesign; /** 공간 구조 — fit 자리 꽉 · openL/openR 그쪽 비움 · openBoth 가운데 */ layout?: WardLayout; /** 장 가로(mm, 자리보다 작게 놓을 때) */ width?: number; /** 사용자가 고른 놓을 자리(houseWardrobe WardSpot.key) — 없거나 도면이 바뀌어 그 자리가 없으면 가장 넓은 자리 */ spot?: string }>;
+  /** 집 모드 방 천장 꾸밈 — 방 id → 우물천장(well) · 커튼박스(box, 창 난 벽 쪽). 「천장」 메뉴에서 방마다 고른다(houseCeil.ts) */
+  houseCeil?: Record<string, { well?: boolean; box?: boolean }>;
   /** 집 모드 기본 마감(마루 · 벽지)을 채웠나 — houseSurfDefaults */
   houseSurf?: boolean | 2;
   /** 가전 — 카탈로그 모델기호(쿡탑 · 후드 · 싱크볼 · 수전 · 식기세척기 · 오븐). 없으면 기본 */
@@ -471,7 +473,15 @@ const KEY = 'kitchen-planner.design.v1';
 /** 집 모드 기본 마감 — 바닥 마루(HD강-워시오크) · 벽 흰 페인트(벽지 없음) · 욕실 바닥 · 벽과 현관 바닥은 타일(houseScene).
  *  사용자 2026-11-20 「바닥엔 마루」 → 「나머지 일반 공간의 벽은 하얀색 페인트」. 집을 처음 가져올 때 한 번만(비어 있을 때) 채운다(houseSurf 판).
  *  판 1 은 벽지(37027-1)를 자동으로 채웠다 — 사용자가 고른 게 아니면(그 벽지 그대로면) 페인트로 되돌린다 */
-export const HOUSE_FLOOR_ID = '91610600', HOUSE_TILE_FLOOR_ID = '434785717', HOUSE_TILE_WALL_ID = '434790225';
+export const HOUSE_FLOOR_ID = '91610600', HOUSE_TILE_FLOOR_ID = '434790228', HOUSE_TILE_WALL_ID = '434790225';
+/** 테라스 바닥 — 회색 타일(구정 마뷸러스 젠 - 뉴트럴그레이). 사용자 2026-12-01 「바닥 타일 재질도 회색 타일로 바꾸고」.
+ *  바닥 타일(욕실 · 현관 · 발코니 · 다용도실)도 같은 회색 — 예전 리저브스톤(434785717)이 노랗게 보였다(「기본 바닥 타일이 노랑색이라 이상해 회색 타일로 바꿔」) */
+export const HOUSE_TERRACE_FLOOR_ID = '434790228';
+/** 회색 타일 — 카탈로그 타일 그림이 이름(뉴트럴그레이)과 달리 모두 누렇다(평균 217,201,164). 뉴트럴그레이 무늬에서 색만 뺀 그림(public/kjl/surf/house_tile_gray.jpg)을
+ *  마루 외 바닥 · 테라스에 쓴다(사용자 2026-12-01 「기본 바닥 타일이 노랑색이라 이상해 회색 타일로 바꿔」 · 「마루바닥 외의 바닥은 회색 타일」) */
+export const HOUSE_GRAY_TILE = { id: 'house-tile-gray', name: '회색 타일', size: [1.791, 1.791], map: 'surf/house_tile_gray.jpg', thumb: 'surf/house_tile_gray_t.jpg' };
+/** 흰 벽 타일 — 욕실 벽 타일(새틴화이트) 그림도 누렇다(평균 213,202,160). 무늬에서 색만 빼 흰색(236,236,234)으로 맞춘 그림(사용자 2026-12-01 「남은것 다 고쳐」) */
+export const HOUSE_WHITE_TILE = { id: 'house-tile-white', name: '흰 타일', size: [1.791, 1.791], map: 'surf/house_tile_white.jpg', thumb: 'surf/house_tile_white_t.jpg' };
 const OLD_AUTO_WALLPAPER = '118138389';
 export function houseSurfDefaults(d: Design) {
   if (!d.house || d.houseSurf === 2) return;

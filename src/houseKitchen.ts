@@ -1004,3 +1004,39 @@ function joinCounters(polys: P2[][]): P2[][] {
   }
   return rs.map((r) => [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]] as P2[]);
 }
+
+/* ───────── 보조주방 ───────── */
+/** 주방 말고 주방 종류인 공간(보조주방 · 세컨드 키친 등) — 가장 큰 주방(kitchenOf 가 고르는 주방)을 뺀 나머지. 집 모드 설계의 집(d.house)에서 부른다 */
+export function subKitchenRooms(h: HouseInfo): HouseRoom[] {
+  const ks = h.rooms.filter((r) => r.kind === 'kitchen' && !r.blocked).sort((a, b) => area(b.poly) - area(a.poly));
+  // 주방 종류가 아닌 방(다용도실 · 이름 없는 칸)이라도 그림에 상판 + 싱크 · 쿡탑이 그려져 있으면 보조주방(도면 불러오기가 subMarks 에 넣은 것 — subKitchenMarks).
+  //   사용자 2026-12-02 「다용도실에 부엌장이 있으면 거기도 주방으로 인식해서 장을 배치해」(u17 다용도실 ㄱ자 장 · 개수대 · 가스레인지)
+  const drawn = h.rooms.filter((r) => r.kind !== 'kitchen' && !r.blocked && isSubKitchenMarks(h.subMarks?.[r.id]));
+  return [...ks.slice(1), ...drawn].filter((r) => area(r.poly) >= 1.5e6);   // 1.5㎡ 미만은 장 한 줄도 안 들어간다
+}
+/** 주방 아닌 방이 보조주방 후보인가 — 다용도실 · 세탁실 · 보조주방 · 이름 없는 칸(1.5㎡ 이상). 그림을 읽어 볼 방 */
+export function subKitchenCandidates(h: HouseInfo): HouseRoom[] {
+  const main = kitchenRoomOf(h)?.room.id;
+  return h.rooms.filter((r) => r.id !== main && !r.blocked && area(r.poly) >= 1.5e6 &&
+    (r.kind === 'kitchen' || r.kind === 'utility' || (r.kind === 'other' && (!r.name || /다용도|세탁|보조|키친|주방/.test(r.name)))));
+}
+/** 주방 아닌 방을 보조주방으로 볼 만큼 그려져 있나 — 상판 한 줄 이상 + 싱크나 쿡탑(상판만 있는 칸은 선반 · 수납장일 때가 많다) */
+export function isSubKitchenMarks(m?: KitchenMarks): boolean {
+  return !!m && m.counter.length > 0 && !!(m.sink || m.hob);
+}
+/** 보조주방 하나 → 그 공간만의 엔진 설계. 그 방만 주방으로 두고 그 방 안에 그려진 기호(subMarks)로 kitchenOf 를 다시 돈다 —
+ *  그림에 상판 · 싱크 · 쿡탑이 그려져 있으면 그 모양대로, 없으면 자동 배치. 아일랜드 · 식탁은 두지 않는다 */
+export function subKitchenOf(h: HouseInfo, roomId: string, base: Design): KitchenLink | { error: string } {
+  const room = h.rooms.find((r) => r.id === roomId);
+  if (!room) return { error: '보조주방 공간이 없습니다' };
+  const h2: HouseInfo = {
+    ...h,
+    rooms: h.rooms.map((r) => (r.id === roomId ? { ...r, kind: 'kitchen' as const } : r.kind === 'kitchen' ? { ...r, kind: 'other' as const } : r)),   // 다용도실도 이 계산 안에서는 주방
+    marks: h.subMarks?.[roomId] ?? { counter: [] },
+  };
+  delete (h2 as { subMarks?: unknown }).subMarks; delete (h2 as { render?: unknown }).render;
+  const r = kitchenOf(h2, { ...base, dining: undefined, lamps: undefined, islandCfg: { ...base.islandCfg } }, { fromImage: true });
+  if ('error' in r) return r;
+  r.design.island = false; r.design.dining = undefined;
+  return r;
+}

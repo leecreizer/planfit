@@ -29,6 +29,8 @@ input { font: inherit; }
 .plan-head small { color: var(--mute); font-size: 11px; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plan-svg { width: 100%; height: 300px; display: block; touch-action: none; user-select: none; }
 #plan-box.sized { display: flex; flex-direction: column; } #plan-box.sized .plan-svg { flex: 1; height: auto; min-height: 0; }
+/* 그림(svg)은 #plan 안에 있어 위 flex 가 닿지 않았다 — 창을 키우면 그림은 300px 그대로 · 아래가 흰 칸(사용자 2026-12-01 「평면도 크기를 키우면 밑에 부분이 흰색으로」) */
+#plan-box.sized #plan { flex: 1; min-height: 0; } #plan-box.sized #plan .plan-svg { height: 100%; }
 #plan-box.sized[hidden] { display: none; }
 /* 2D 보기 — 평면도를 화면 가득, 3D 는 왼쪽 아래 작은 창(평면도 창 자리 · 크기). 사용자 2026-11-09.
    오른쪽 도구 단추 · 아래 프롬프트 줄 자리는 비워 둔다. 정보 창은 3D 작은 창 위까지만(넘치면 스크롤) */
@@ -526,3 +528,10 @@ input { font: inherit; }
 #plan-box.editing > .plan-head small { visibility: hidden; }
 #look-pop .wall-cull-title { margin-top: 12px; }
 
+
+/* 천장 메뉴 — 방마다 우물천장 · 커튼박스 */
+.ceil-rooms { display:flex; flex-direction:column; gap:4px; margin-top:8px; max-height:360px; overflow:auto; }
+.ceil-row { display:flex; align-items:center; gap:6px; }
+.ceil-row > span { flex:1; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mode-pop .ceil-row button { width:auto; margin:0; padding:5px 9px; font-size:12px; }
+.mode-pop .ceil-row button:disabled { opacity:.35; cursor:default; }

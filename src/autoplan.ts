@@ -1569,24 +1569,30 @@ function collect(d: Design, cat: KitchenCatalog, series: Series, useFix: boolean
   const pantryOpts = hasPantry && pantryOn ? [true] : [false];
   for (const walls of wallSets(d)) {
     const n = walls.length;
-    const sinkI = !!fx.sink?.island;
     const tallI = walls.map((w, i) => ((d.tallOnly ?? []).includes(w) ? i : -1)).filter((i) => i >= 0);
-    if (tallI.length >= n) continue;   // 키큰장 줄만 있으면 싱크 · 쿡탑을 둘 곳이 없다
+    // 키큰장 줄만 있으면 싱크 · 쿡탑은 아일랜드에 — 「냉장고 · 키큰장 벽 + 싱크 · 쿡탑 아일랜드」 주방(u17 — 벽 줄이 키큰장뿐이라 안이 0개,
+    //   사용자 2026-12-01 「부엌은 왜 배치 안하지?」). 아일랜드가 없으면 둘 곳이 없다
+    const allTall = tallI.length >= n;
+    if (allTall && !d.island) continue;
+    const atIsland = { wall: 0 as WallId, c: 800, island: true };
+    const dd = allTall ? { ...d, fix: { ...(d.fix ?? {}), sink: fx.sink?.island ? fx.sink : atIsland, hob: fx.hob?.island ? fx.hob : atIsland } } : d;
+    const fxx = allTall ? dd.fix! : fx, useFixX = useFix || allTall;
+    const sinkI = !!fxx.sink?.island;
     for (const sinkRun of sinkI ? [-1] : [...Array(n).keys()]) {
-      if (!sinkI && fx.sink && walls[sinkRun] !== fx.sink.wall) continue;
+      if (!sinkI && fxx.sink && walls[sinkRun] !== fxx.sink.wall) continue;
       if (tallI.includes(sinkRun)) continue;
       // 쿡탑 — 싱크 줄 · 다음 줄 · 앞 줄(ㄷ자에서 싱크가 가운데 짧은 줄이면 쿡탑은 양옆 어느 쪽이든. 예전엔 다음 줄만 봐서
       //   다음 줄이 키큰장 줄이면 싱크를 도면 자리(가운데 줄)에 못 두고 아일랜드로 옮겼다 — 사용자 2026-11-18 s0 「새 공간에 맞춰서 새로 배치」)
-      const hobRuns = fx.hob?.island ? [-1] : fx.hob ? walls.map((w, i) => (w === fx.hob!.wall ? i : -1)).filter((i) => i >= 0) : n === 1 ? [0] : sinkI ? [...Array(n).keys()] : [...new Set([sinkRun, (sinkRun + 1) % n, (sinkRun + n - 1) % n])];
+      const hobRuns = fxx.hob?.island ? [-1] : fxx.hob ? walls.map((w, i) => (w === fxx.hob!.wall ? i : -1)).filter((i) => i >= 0) : n === 1 ? [0] : sinkI ? [...Array(n).keys()] : [...new Set([sinkRun, (sinkRun + 1) % n, (sinkRun + n - 1) % n])];
       for (const hobRun of hobRuns) {
         if (tallI.includes(hobRun)) continue;
         // 냉장고장 자리를 골랐으면 그 벽 · 그 끝만 (그 벽이 이 조합에 없으면 자동)
         const fa = useFix && d.fridgeAt && walls.includes(d.fridgeAt.wall) ? d.fridgeAt : null;
         for (const fridgeRun of fa ? [walls.indexOf(fa.wall)] : tallI.length ? tallI : [...new Set([0, n - 1])]) {
           for (const fridgeEnd of fa ? [fa.end] : (['start', 'end'] as const)) {
-            for (const sinkAtWindow of fx.sink ? [false] : [true, false]) {
+            for (const sinkAtWindow of fxx.sink ? [false] : [true, false]) {
               for (const flip of [false, true]) for (const pantry of pantryOpts) {
-                const c = planOne(d, cat, series, { walls, sinkRun, hobRun, fridgeRun, fridgeEnd, sinkAtWindow, flip, pantry }, useFix, noAttach);
+                const c = planOne(dd, cat, series, { walls, sinkRun, hobRun, fridgeRun, fridgeEnd, sinkAtWindow, flip, pantry }, useFixX, noAttach);
                 if (c && c.items.some((x) => x.tag === 'hob') && (!pantry || c.items.some((x) => x.key === 'pantryCorner'))) out.push(c);
               }
             }

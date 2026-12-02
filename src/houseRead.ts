@@ -38,13 +38,19 @@ export function readKitchenPx(img: Px, h: HouseInfo, R: Rect): KitchenRead {
   const W = X1 - X0, H = Z1 - Z0, N = W * H;
   // 화소 종류 — 흰색(상판 · 기기 상자) · 바닥(나무 · 주황) · 어두운 선
   const white = new Uint8Array(N), floor = new Uint8Array(N), dark = new Uint8Array(N);
+  // 방 바닥이 밝은 회색 타일이면(다용도실 · 세탁실) 그 회색이 바닥이고 그보다 밝은 것만 상판 — 회색(229)이 흰색 범위(200 넘음)에 들어
+  //   상판 끝(바닥)을 못 찾아 다용도실 부엌장이 하나도 안 읽혔다(u17, 사용자 2026-12-02 「다용도실에 부엌장이 있으면 거기도 주방으로」). 나무 바닥은 예전 그대로
+  const gray = floorGrayOf(img, Math.round(ax0), Math.round(az0), Math.round(ax1), Math.round(az1));
   for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
     const i = ((Z0 + z) * img.w + X0 + x) * 4, r = img.data[i], g = img.data[i + 1], b = img.data[i + 2], k = z * W + x;
     const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
-    white[k] = mn > 200 && mx - mn < 30 ? 1 : 0;
-    floor[k] = r - b > 50 && r > 120 ? 1 : 0;
+    const g0 = gray != null && mx - mn < 12 && Math.abs((r + g + b) / 3 - gray) <= 7;
+    white[k] = mn > 200 && mx - mn < 30 && !g0 && (gray == null || mn > gray + 10) ? 1 : 0;
+    floor[k] = (r - b > 50 && r > 120) || g0 ? 1 : 0;
     dark[k] = (r + g + b) / 3 < 150 ? 1 : 0;
   }
+  // 회색 바닥은 넓게 이어진 것만 — 기호(가스레인지 · 볼) 안 회색 그늘이 바닥으로 잡혀 기호가 「바닥에 닿음」으로 버려졌다(u17 다용도실). 0.15㎡ 미만 회색 조각은 바닥 아님
+  if (gray != null) for (const cp of label8(floor, W, H)) if (cp.px.length * s * s < 150000) for (const k of cp.px) floor[k] = 0;
   // 벽 = 굵은 어두운 덩어리(4 × 4 열림), 가는 선 = 그 밖의 어두운 화소
   const wall = dilate(erode(dark, W, H, 2, 2), W, H, 2, 2);
   // 짧은 굵은 덩어리(800mm 미만)는 벽이 아니다 — 촘촘한 건조대 줄 · 화구가 흐려져 굵게 읽혀 상판 띠가 끊겼다(n9 실측)
@@ -91,20 +97,21 @@ export function readKitchenPx(img: Px, h: HouseInfo, R: Rect): KitchenRead {
       if (face < 0) { out.push({ face: -1, depth: -1 }); return; }
       // 바닥(나무색 2 화소 연속)이 나올 때까지 — 기호(화구 · 볼 · 건조대 선)는 지나간다. 굵은 벽(3 화소 이상)을 만나거나 3,600 넘으면 상판 아님.
       //   지나온 길의 절반 이상이 흰색이어야(다른 방 · 무늬 바닥을 상판으로 보지 않게)
-      let n = 0, wl = 0, wh = 0, ok = false;
+      //   화구가 빽빽한 자리는 흰색이 절반이 안 된다 — 흰색 20% 이상이고 흰색 + 가는 선(기호)이 70% 이상이면 상판(u17 다용도실 가스레인지 자리가 끊겨 아래 상판이 안 읽혔다)
+      let n = 0, wl = 0, wh = 0, th = 0, ok = false;
       while (n * s <= 3600) {
         const k = P(sd, u, face + n); if (k < 0) break;
         if (floor[k]) { const k2 = P(sd, u, face + n + 1); if (k2 >= 0 && floor[k2]) { ok = true; break; } }
         if (wall[k]) { if (++wl >= 3) break; } else wl = 0;
-        if (white[k]) wh++;
+        if (white[k]) wh++; else if (thin[k]) th++;
         n++;
       }
-      out.push({ face, depth: ok && n > 0 && wh >= n * 0.5 ? n * s : -1 });
+      out.push({ face, depth: ok && n > 0 && (wh >= n * 0.5 || (wh >= n * 0.2 && wh + th >= n * 0.7)) ? n * s : -1 });
     });
     return out;
   };
   const profs = sides.map(profOf);
-  if ((globalThis as { DEBUG_READ?: boolean }).DEBUG_READ) profs.forEach((pr, i) => console.log('벽', i, '선', sides[i].line, sides[i].lo, sides[i].hi, pr.map((p) => (p.face < 0 ? 'x' : p.depth < 0 ? '-' : Math.round(p.depth / 100))).join(' ')));
+  if ((globalThis as { DEBUG_READ?: boolean }).DEBUG_READ) profs.forEach((pr, i) => console.log('벽', i, '선', sides[i].line, sides[i].lo, sides[i].hi, pr.map((p) => (p.face < 0 ? 'x' : p.depth < 0 ? '-' : Math.round(p.depth / 100))).join(' '), (globalThis as { DEBUG_FACE?: boolean }).DEBUG_FACE ? pr.map((p) => p.face).join(' ') : ''));
   /** 깊이 조건에 맞는 연속 구간(틈 3 화소까지 이음) */
   const groups = (pr: Prof, ok: (d: number) => boolean) => {
     const out: { u0: number; u1: number; ds: number[]; faces: number[] }[] = [];
@@ -170,6 +177,7 @@ export function readKitchenPx(img: Px, h: HouseInfo, R: Rect): KitchenRead {
     syms.push({ r, n: cp.px.length, fill: cp.px.length / (bw * bh), holes: holesOf(cp.px, r, W), c: [(r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2] });
   }
   const sz = (q: Sym) => [(q.r.x1 - q.r.x0) * s, (q.r.z1 - q.r.z0) * s];
+  if ((globalThis as { DEBUG_FACE?: boolean }).DEBUG_FACE) for (const q of syms) console.log('기호', JSON.stringify(q.r), sz(q).map(Math.round), q.n, q.fill.toFixed(2), q.holes);
   const burners = syms.filter((q) => { const [a, b] = sz(q); return Math.max(a, b) >= 110 && Math.max(a, b) <= 330 && Math.max(a, b) / Math.min(a, b) <= 1.4 && q.fill >= 0.3 && q.holes >= 2; });
   const racks = syms.filter((q) => { const [a, b] = sz(q); return Math.min(a, b) <= 2.5 * s && Math.max(a, b) >= 120 && Math.max(a, b) <= 520; });
   const bowls = syms.filter((q) => { const [a, b] = sz(q); return Math.min(a, b) >= 180 && Math.max(a, b) >= 250 && Math.max(a, b) <= 900 && q.fill <= 0.3 && !burners.some((u) => inRect(q.r, u.c)); });
@@ -184,6 +192,12 @@ export function readKitchenPx(img: Px, h: HouseInfo, R: Rect): KitchenRead {
     while (left.length) { const g = [left.pop()!]; for (let i = left.length - 1; i >= 0; i--) if (g.some((q) => dist(q.c, left[i].c) <= 500)) g.push(...left.splice(i, 1)); gs.push(g); }
     const g = gs.filter((x) => x.length >= 2).sort((a, b) => b.length - a.length)[0];
     if (g) hob = [g.reduce((t, q) => t + q.c[0], 0) / g.length, g.reduce((t, q) => t + q.c[1], 0) / g.length];
+    // 한 덩어리 쿡탑 — 화구가 테두리(타원 · 둥근 네모)와 붙어 한 기호로 읽힌 것: 긴 변 400 ~ 900 · 가로세로 1.4 ~ 3.5배 · 구멍 3개 이상 · 채움 40% 이상
+    //   (u17 다용도실 가스레인지 574 × 316 · 구멍 15 · 채움 56% — 낱개 화구 규칙에 안 걸려 쿡탑이 없었다). 볼은 채움 30% 이하라 겹치지 않는다
+    if (!hob) {
+      const one = syms.filter((q) => { const [a, b] = sz(q), L = Math.max(a, b), S = Math.min(a, b); return L >= 400 && L <= 900 && L / S >= 1.4 && L / S <= 3.5 && q.holes >= 3 && q.fill >= 0.4; }).sort((p, q) => q.holes - p.holes)[0];
+      if (one) { hob = one.c; found.push({ kind: 'burner', px: one.r }); }
+    }
   }
   // 건조대 — 가는 선 3개 이상이 400mm 안에
   let rack: P2 | undefined;
@@ -383,7 +397,7 @@ export function readShaftsPx(img: Px, h: HouseInfo): P2[][] {
 }
 
 /** 도면 그림(data URL) → 화소 — 브라우저 전용(캔버스). 못 열면 null */
-async function pixelsOfUrl(dataUrl: string): Promise<Px | null> {
+export async function pixelsOfUrl(dataUrl: string): Promise<Px | null> {
   try {
     const im = new Image();
     const ok = await new Promise<boolean>((res) => { const tm = setTimeout(() => res(false), 8000); im.onload = () => { clearTimeout(tm); res(true); }; im.onerror = () => { clearTimeout(tm); res(false); }; im.src = dataUrl; });
@@ -512,4 +526,18 @@ export function holesOf(px: number[], r: Rect, W: number): number {
     if (!edge) n++;
   }
   return n;
+}
+
+/** 방 네모(화소) 안에서 가장 흔한 색이 밝은 무채색(회색 타일 170 ~ 244)이면 그 밝기, 아니면 null(나무 · 흰 바닥 등 — 예전 규칙을 쓴다) */
+export function floorGrayOf(img: Px, x0: number, z0: number, x1: number, z1: number): number | null {
+  const hist = new Map<string, number>(); let n = 0;
+  for (let z = Math.max(0, z0 + 2); z < Math.min(img.h, z1 - 2); z++) for (let x = Math.max(0, x0 + 2); x < Math.min(img.w, x1 - 2); x++) {
+    const i = (z * img.w + x) * 4, r = img.data[i], g = img.data[i + 1], b = img.data[i + 2];
+    const key = `${r >> 2},${g >> 2},${b >> 2}`; hist.set(key, (hist.get(key) ?? 0) + 1); n++;
+  }
+  let best = '', bn = 0; for (const [k, c] of hist) if (c > bn) { bn = c; best = k; }
+  if (!best || bn < n * 0.2) return null;
+  const [r, g, b] = best.split(',').map((v) => Number(v) * 4 + 2);
+  const mn = Math.min(r, g, b), mx = Math.max(r, g, b), L = (r + g + b) / 3;
+  return mx - mn < 10 && L >= 170 && L < 245 ? L : null;
 }
