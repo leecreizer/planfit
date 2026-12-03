@@ -14,6 +14,7 @@ import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { temporalReproject } from 'three/addons/tsl/display/TemporalReprojectNode.js';
 import { recurrentDenoise } from 'three/addons/tsl/display/RecurrentDenoiseNode.js';
 import { sss } from './sss';
+import { devlog } from '../devlog';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -140,6 +141,8 @@ export interface Raster {
   setPost(p: Partial<PostSettings>): void;
   /** 공간감 기준 창 — 창 면 가운데 c · 방 안쪽 법선 n · 창에서 맞은편 벽까지 거리 depth(m). null = 창 없음(효과 끔) */
   setWindow(w: { c: number[]; n: number[]; depth: number } | null): void;
+  /** 셰이더 · 파이프라인 미리 짓기(WebGPU) — 장면 그리기 패스와 같은 대상 · MRT 로, 물체마다 쉬어 가며(three compileAsync) */
+  warm?(cam?: THREE.Camera): Promise<void>;
 }
 
 const params = new URLSearchParams(location.search);
@@ -226,6 +229,7 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
   let gi: any = null;
   let rebuild = () => {};
   let debug: RasterDebug = 'off';
+  let scenePassRef: any = null;
   // 색 보정은 톤매핑 뒤(화면 색) — 값만 바뀌면 그래프를 다시 만들지 않는다
   const u = { contrast: uniform(post.contrast), saturation: uniform(post.saturation), vignette: uniform(post.vignette) };
   const gtaoMix = uniform(Math.min(1, post.ao));   // GTAO 를 섞는 세기(AO 세기 슬라이더)
@@ -258,6 +262,7 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
       pmrem = new GPUPMREMGenerator(renderer);
       // 장면 한 번 그리기 — 색·깊이·재질 색(간접광에 곱한다)·법선·움직임(TRAA)을 함께
       const scenePass = pass(scene, camera);
+      scenePassRef = scenePass;
       // 반사(SSR)용으로 금속성은 재질 색 a, 거칠기는 법선 a 에 함께 담는다(버퍼를 늘리지 않게 — 예제와 같음)
       scenePass.setMRT(mrt({ output, diffuseColor: vec4(diffuseColor.rgb, materialMetalness), normal: vec4(packNormalToRGB(normalView).rgb, materialRoughness), velocity }));
       const color = scenePass.getTextureNode('output');
@@ -418,8 +423,19 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
     setSize(w, h) { renderer.setSize(w, h); },
     render() { pipeline?.render(); },
     setDebug(d) { if (d === debug) return; debug = d; rebuild?.(); },
+    async warm(cam) {
+      if (!scenePassRef) return;
+      // 장면 패스의 대상 · MRT 로(PassNode.compileAsync 와 같음) — three 는 셰이더를 지을 때(비동기) 렌더러의 지금 대상 · MRT 를 읽으므로 다 지을 때까지 그대로 둔다.
+      //   시작 직후 되돌렸더니 MRT 없는 셰이더가 지어져 파이프라인 오류(「Color target has no corresponding fragment stage output」)가 났다(2026-12-03).
+      //   cam — 집 전체가 들어오는 카메라(화면 카메라는 시야 밖 물체를 빼 그 물체는 나중에 그 자리에서 짓는다). 짓는 동안 장면은 그리지 않는다(scene.ts warm)
+      const rt0 = renderer.getRenderTarget(), mrt0 = renderer.getMRT();
+      renderer.setRenderTarget(scenePassRef.renderTarget); renderer.setMRT(scenePassRef._mrt);
+      try { await renderer.compileAsync(scene, cam ?? camera); } finally { renderer.setRenderTarget(rt0); renderer.setMRT(mrt0); }
+    },
     setPost(p) {
       const structural = (['ssgi', 'aoKind', 'denoise', 'traa', 'bloom', 'toneMapping', 'ssr', 'sss'] as const).some(k => k in p && p[k] !== post[k]);
+      // 무거운 효과가 바뀌면 누가 바꿨는지 개발 기록에 — 노트북에서 「저사양」인데 네 효과가 다시 켜진 경로를 못 찾았다(2026-12-03)
+      if (structural) devlog('post-change', { set: Object.fromEntries((['ssgi', 'denoise', 'bloom', 'ssr', 'traa', 'aoKind'] as const).filter((k) => k in p && p[k] !== post[k]).map((k) => [k, [post[k], p[k]]])), by: new Error().stack?.split(/\r?\n/).slice(2, 8).map((x) => x.trim().replace(/^at /, '')).join(' < ') });
       Object.assign(post, p);
       renderer.toneMapping = TONE[post.toneMapping];
       ssrMix.value = post.ssrIntensity;

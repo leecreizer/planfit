@@ -926,6 +926,8 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
     if (cfg.len < L - TOL) runLen[s] = { len: Math.round(cfg.len), ...('from' in cfg ? { from: cfg.from } : {}) };
   }
   if (Object.keys(runLen).length) design.runLen = runLen;
+  /** 아일랜드로 놓은 도면 상판 — 그 위에 그려진 싱크 · 쿡탑은 아일랜드에 둔다(아래 fixOf) */
+  let islOf: { r: Rect; cx: number; cz: number; len: number; alongX: boolean; rot: number } | null = null;
   // 반도형 — 벽 줄에서 나온 팔. 붙는 줄의 장 깊이만큼은 그 줄이 맡고, 나머지가 아일랜드(최소 1200)
   if (penins.length) {
     const { r, s } = penins[0];
@@ -938,6 +940,16 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
     const rot = alongX ? (set.has(0) && cz > D / 2 ? 0 : set.has(2) ? 180 : 0) : (set.has(1) && cx < W / 2 ? 90 : 270);
     design.island = true;
     design.islandCfg = { ...base.islandCfg, len, over: 0, pos: { x: Math.round(cx), z: Math.round(cz), rot } };
+    islOf = { r, cx, cz, len, alongX, rot };
+    // 반도형이 붙는 벽 줄 — 도면 상판이 반도형에서 끝나면(그 너머로 상판이 300 넘게 안 이어짐) 벽 줄도 반도형 뒤 끝에서 끝낸다.
+    //   벽 끝까지 깔면 반도형이 「줄 가운데」에 붙은 것이 되어 코너장(1,000)이 벽 줄에 서고, 도면의 쿡탑 자리를 덮어 쿡탑이 밀렸다
+    //   (나인원한남 오른쪽 벽 — 사용자 2026-12-03 「주방 배치된게 도면하고 다르다」). 줄 끝에 붙으면 엔진이 코너장을 반도형 쪽에 둔다(autoplan cornerIn)
+    if (set.has(s) && s !== tallWall) {
+      const iv = runIv.get(s)!, L = wallLength(room, s);
+      const ps = s % 2 === 0 ? [tOn(s, [r.x0, 0]), tOn(s, [r.x1, 0])] : [tOn(s, [0, r.z0]), tOn(s, [0, r.z1])], p0 = Math.min(...ps), p1 = Math.max(...ps);
+      if (iv[1] <= p1 + 300 && L - p1 >= 300 && iv[0] < p0) { design.runLen = { ...design.runLen, [s]: { len: Math.round(p1), ...(set.has(prevWall(s)) ? {} : { from: 'start' as const }) } }; notes.push(`${['위', '오른쪽', '아래', '왼쪽'][s]} 벽 장 줄은 도면대로 반도형에서 끝냄`); }
+      else if (iv[0] >= p0 - 300 && p0 >= 300 && iv[1] > p1) { design.runLen = { ...design.runLen, [s]: { len: Math.round(L - p0), ...(set.has(nextWall(s)) ? {} : { from: 'end' as const }) } }; notes.push(`${['위', '오른쪽', '아래', '왼쪽'][s]} 벽 장 줄은 도면대로 반도형에서 끝냄`); }
+    }
     if (len - raw > 50) notes.push(`반도형 길이를 도면 ${Math.round(raw)}mm 대신 최소 ${len}mm 로`);
     else notes.push(`반도형 — 도면 길이 ${len}mm`);
   } else if (frees.length) {
@@ -949,13 +961,24 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
     const rot = alongX ? (set.has(0) && cz > D / 2 ? 0 : set.has(2) ? 180 : 0) : (set.has(1) && cx < W / 2 ? 90 : 270);
     design.island = true;
     design.islandCfg = { ...base.islandCfg, len, over: 0, pos: { x: Math.round(cx), z: Math.round(cz), rot } };
+    islOf = { r, cx, cz, len, alongX, rot };
     notes.push(`아일랜드 — 도면 자리 · 길이 ${len}mm`);
     if (frees.length > 1) notes.push('도면에 따로 선 상판이 여러 개라 가장 큰 것만 아일랜드로 놓았습니다');
   }
-  // 싱크 · 쿡탑 — 가장 가까운 장 줄 벽(키큰장 줄 빼고)
-  const fixOf = (p?: P2) => {
+  // 싱크 · 쿡탑 — 아일랜드(반도형) 상판 위에 그려졌으면 아일랜드에, 아니면 가장 가까운 장 줄 벽(키큰장 줄 빼고).
+  //   예전엔 늘 벽 줄로 보내 반도형 위 싱크가 위 벽으로 갔다(나인원한남 — 사용자 2026-12-03 「주방 배치된게 도면하고 다르다」)
+  const fixOf = (p?: P2): { wall: WallId; c: number; island?: boolean } | undefined => {
     if (!p) return undefined;
-    const q = E(p), cands = walls.filter((s) => s !== tallWall);
+    const q = E(p);
+    if (islOf) {
+      const { r, cx, cz, len, alongX, rot } = islOf, pad = 150;
+      if (q[0] >= r.x0 - pad && q[0] <= r.x1 + pad && q[1] >= r.z0 - pad && q[1] <= r.z1 + pad) {
+        // 아일랜드 줄 자리 — 가운데에서 떨어진 만큼(줄 방향은 돌림에 따라: 0 · 270 = +, 90 · 180 = −)
+        const off = alongX ? q[0] - cx : q[1] - cz, sg = rot === 0 || rot === 270 ? 1 : -1;
+        return { wall: 0 as WallId, c: Math.round(Math.max(300, Math.min(len - 300, len / 2 + sg * off))), island: true };
+      }
+    }
+    const cands = walls.filter((s) => s !== tallWall);
     const s = cands.sort((a, b) => distTo(a, q) - distTo(b, q))[0];
     return s == null ? undefined : { wall: s, c: Math.round(tOn(s, q)) };
   };
@@ -964,7 +987,7 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
   // 코너장 — 도면 싱크 · 쿡탑이 코너 가까이(코너장 1000 + 기기 반 폭 안)면 그 코너는 옆 벽 줄이 맡게(엔진 기본은 정면 줄이 코너)
   const front = viewWalls(openWall).front, CORNER_ZONE = 1450;
   for (const f of [sink, hob]) {
-    if (!f) continue;
+    if (!f || f.island) continue;
     const L = wallLength(room, f.wall), pv = prevWall(f.wall), nx = nextWall(f.wall);
     const flip = (A: WallId, B: WallId, want: 'A' | 'B') => {
       const onA0 = A === front ? true : B === front ? false : wallLength(room, A) >= wallLength(room, B);

@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { inside } from './houseKitchen';
 import type { Design } from './plan';
-import type { P2 } from './house';
+import { terraceIds, type HouseInfo, type P2 } from './house';
 
 export type HouseLamp = { x: number; z: number; kind: 'main' | 'down'; room: string };
 
@@ -89,8 +89,10 @@ export function houseLamps(d: Design): HouseLamp[] {
   const out: HouseLamp[] = [];
   const E = (p: P2, kind: HouseLamp['kind'], room: string) => out.push({ x: p[0] - at.x, z: p[1] - at.z, kind, room });
   const hall = (name: string) => /복도|통로/.test(name);
+  // 테라스(지붕 없는 바깥)에는 천장 조명을 달지 않는다 — 천장이 없어 등기구가 허공에 떴다(사용자 2026-12-03 「테라스에 배치된 조명들은 없애」)
+  const terrace = terraceIds(h as HouseInfo);
   for (const r of rooms) {
-    if (r === kRoom || area(r.poly) < MIN_AREA) continue;
+    if (r === kRoom || area(r.poly) < MIN_AREA || terrace.has(r.id)) continue;
     const zs = (h.zones ?? []).filter((z) => z.room === r.id);
     if (hall(r.name)) { for (const p of hallLamps(r.poly)) E(p, 'down', r.id); continue; }
     if (!MAIN_KINDS.has(r.kind)) { for (const p of downLamps(r.poly)) E(p, 'down', r.id); continue; }

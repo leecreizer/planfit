@@ -463,8 +463,11 @@ export function mergeMarks(base: KitchenMarks, read: KitchenMarks): KitchenMarks
   const baseFr = base.fridge && !pts.some((p) => inRect(bb(base.fridge!), p)) ? base.fridge : undefined;
   const fr = read.fridge ?? baseFr;
   const counter = read.counter.filter((c) => !fr || pts.some((p) => inRect(bb(c), p)) || overlap(bb(c), bb(fr)) <= 0.5 * area(bb(c)));
+  // 도면 읽기 상판 중 그림 읽기가 놓친 것(겹침 30% 이하)도 더한다 — 예전엔 그림 읽기 상판이 하나라도 있으면 도면 읽기 상판을 통째로 버려,
+  //   싱크가 든 반도형 상판이 빠지고 싱크가 위 벽 줄로 갔다(나인원한남 — 사용자 2026-12-03 「주방 배치된게 도면하고 다르다」)
+  const extra = counter.length ? base.counter.filter((c) => !counter.some((r) => overlap(bb(c), bb(r)) > 0.3 * Math.min(area(bb(c)), area(bb(r)))) && (!fr || overlap(bb(c), bb(fr)) <= 0.5 * area(bb(c)))) : [];
   return {
-    counter: counter.length ? counter : base.counter,
+    counter: counter.length ? [...counter, ...extra] : base.counter,
     ...(read.sink ?? base.sink ? { sink: read.sink ?? base.sink } : {}),
     ...(read.hob ?? base.hob ? { hob: read.hob ?? base.hob } : {}),
     ...(fr ? { fridge: fr } : {}),

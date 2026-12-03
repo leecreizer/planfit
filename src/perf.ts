@@ -12,3 +12,19 @@ export function firstQuality(gpu: string, ok: boolean): Quality {
   if (/mali|powervr|img-tec/.test(gpu)) return 'low';
   return 'high';
 }
+
+/** 단계가 끄는 무거운 효과 — 화면 간접광 · 노이즈 제거 · 빛 번짐 · 화면 반사 · 바닥 반사 · 상판 반사 */
+export const HEAVY_POST = ['ssgi', 'denoise', 'bloom', 'ssr', 'floorRefl', 'counterRefl'] as const;
+/** 자동 단계가 끌 값 — 단계 값이 꺼짐(false · 0)인 무거운 효과 중 지금 켜져 있는 것만 { 키: 꺼짐 } 으로. 켜는 쪽은 건드리지 않는다
+ *  (사용자가 켠 값은 고품질에서 그대로). skip — 이번엔 보지 않을 키(실시간 고품질 모드의 화면 반사 등).
+ *  노트북 실측 2026-12-03: 자동으로 「저사양」까지 내려갔는데 간접광 · 노이즈 제거 · 빛 번짐 · 화면 반사가 켜진 채 남아(반사 세기는 저사양 값)
+ *  GPU 가 한 장 41 ~ 49ms 였다. 어디서 다시 켜졌는지는 못 찾아 — 시작 · 돌리는 중 둘 다 이걸로 맞추고 바뀐 경로는 개발 기록(post-change)에 남긴다 */
+export function tierCaps(tier: Record<string, unknown>, cur: Record<string, unknown>, skip: readonly string[] = []): Record<string, false | 0> {
+  const out: Record<string, false | 0> = {};
+  for (const k of HEAVY_POST) {
+    if (skip.includes(k)) continue;
+    const t = tier[k];
+    if ((t === false || t === 0) && cur[k]) out[k] = t;
+  }
+  return out;
+}

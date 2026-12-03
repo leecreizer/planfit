@@ -40,6 +40,8 @@ export class HouseEditView {
   private house: FpHouse | null = null;
   private orig: FpHouse | null = null;
   private dirty = false;
+  /** 부엌에 적용하지 않은 편집이 있나 */
+  get unsaved() { return this.dirty; }
   private current: THREE.Group | null = null;
   private overlay: THREE.Mesh | null = null;
   private at = { x: 0, z: 0 };
@@ -162,7 +164,7 @@ export class HouseEditView {
       const d = g.getImageData(0, 0, c.width, c.height), h = this.house!;
       const ops = detectOpenings({ w: c.width, h: c.height, data: d.data }, h);
       this.ed!.replace(nameEntry({ ...h, openings: ops }));
-      this.info.textContent += ` · 도면에서 문 ${ops.filter((o) => o.kind === 'door').length} · 창 ${ops.filter((o) => o.kind === 'window').length} 읽음`;
+      this.info.textContent += ` · 도면에서 문 ${ops.filter((o) => o.kind === 'door').length} · 창 ${ops.filter((o) => o.kind === 'window').length}${ops.some((o) => o.kind === 'slide') ? ` · 미닫이문 ${ops.filter((o) => o.kind === 'slide').length}` : ''} 읽음`;
     };
     im.src = src;
   }

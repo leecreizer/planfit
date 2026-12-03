@@ -81,7 +81,18 @@ export type Sun = { azimuth: number; elevation: number; intensity: number; kelvi
 /** 천장 조명 구성 — none = 아직 설치 전(기본, 조명이 보이지 않는다) · main = 가운데 메인 조명 · down = 다운라이트 · both = 메인 + 다운라이트 */
 export type CeilingLight = 'none' | 'main' | 'down' | 'both';
 export const CEILING_LIGHTS: [CeilingLight, string][] = [['none', '없음 (설치 전)'], ['main', '메인 조명 (가운데 · 그림자)'], ['down', '다운라이트'], ['both', '메인 + 다운라이트']];
-export type RoomLight = { sky: number; lamp: number; kelvin: number; env: number; exposure: number; ceiling: CeilingLight; lampColor: string };
+/** 창 빛 방식 — live: 창마다 실시간 사각 조명 · baked: 집 창 빛은 라이트맵에만(부엌 엔진 창만 실시간) · auto: 저사양이면 baked, 아니면 live */
+export type WindowMode = 'auto' | 'live' | 'baked';
+export const WINDOW_MODES: [WindowMode, string][] = [['auto', '자동 — 저사양이면 라이트맵만'], ['live', '창마다 조명'], ['baked', '라이트맵만']];
+export type RoomLight = { sky: number; lamp: number; kelvin: number; env: number; exposure: number; ceiling: CeilingLight; lampColor: string; windowMode?: WindowMode;
+  /** 메인 조명 세기 — 다운라이트(lamp)와 따로. 없으면 lamp 와 같다(사용자 2026-12-03 「메인조명과 다운라이트 조명 밝기가 달라야해 · 다르게 설정 하도록」) */
+  lampMain?: number;
+  /** 다운라이트 색온도 · 빛 색 — 메인 조명(kelvin · lampColor)과 따로. 없으면 메인과 같다(사용자 2026-12-03 「다운라이트 색도 다르게 조정되게해」) */
+  kelvinDown?: number; lampColorDown?: string;
+  /** 창 조명 세기 배율(「창 빛」에 곱한다) — 창 조명 하나의 세기로 실시간 조명(가구)과 라이트맵(벽 · 바닥 · 천장)이 같이 바뀐다.
+   *  사용자 2026-12-03 「창에 빛 적용하는 밝기 값을 변경가능하게」 → 「빛을 받는게 먼저고 그 후 라이트맵 굽는게 되어야 하지 않아?」 — 예전엔 실시간(winLive) ·
+   *  굽기(winBake) 세기가 따로라 창 조명을 올려도 빛줄기만 세지고 공간은 그대로였다 */
+  win?: number };
 export type ShadowCfg = { strength: number; soft: number };
 /** 색온도 → 빛 색 (붙박이장 플래너와 같은 식 — 흰색 쪽으로 45%) */
 export function kelvinColor(k: number): THREE.Color {
@@ -660,7 +671,9 @@ export class Stage {
   /** 단계 바꾸기 — 화면 배율 · 그림자 맵 크기 · 라이트맵 굵기, post = 후처리 값까지(고르면 true. 시작할 땐 저장된 후처리를 그대로 두려고 false) */
   setQuality(q: Quality, post: boolean) {
     const t = QUALITY_TIERS[q];
+    const liveWas = this.windowLive();
     this.quality = q;
+    if (this.windowLive() !== liveWas) this.relayoutWindows();   // 창 빛 자동 — 저사양이면 라이트맵만
     this.baseDpr = Math.min(devicePixelRatio, t.dpr) * DPR_TEST;
     this.resScale = 1; this.resMotion = 1; this.resCeil = 1; this.resDts.length = 0; this.resGood = 0; this.resStuck = 0; this.resHoldAt = -1e9;
     this.reflShed = false; this.reflHoldUntil = 0;
@@ -869,6 +882,124 @@ export class Stage {
     const dv = p.sub(c).normalize();
     return Math.round(THREE.MathUtils.radToDeg(Math.atan2(dv.z, dv.x)));
   }
+  /** 창 빛이 지금 창마다 조명인가 — auto 면 저사양에서만 라이트맵만(WindowMode) */
+  windowLive(): boolean {
+    const m = this.roomCfg.windowMode ?? 'auto';
+    return m === 'live' || (m === 'auto' && this.quality !== 'low');
+  }
+  /** 창 빛 사각 조명 배치. 집 모드 + 창마다 조명이면 집의 창 유리마다(라이트맵 굽기 lightIn 과 같은 묶음 windowGroups), 아니면 부엌 엔진 방의 창만.
+   *  사용자 2026-12-03 「창마다 조명 추가하고 성능 저하시 라이트맵 창 빛 굽기로 변경 설정 가능하게해」 — 예전엔 집에 창이 22개여도 실시간 창 빛은
+   *  부엌 상자의 작은 창 하나뿐이라 라이트맵이 없는 물체(가구 · 붙박이장 · 소품)가 어두웠다. 집 창 빛은 이미 라이트맵에 굽고(lightIn), 라이트맵 면은
+   *  창 조명을 받지 않으므로(shellLightmapNow 조명 목록) 두 번 더해지지 않는다. 조명 개수가 바뀌면 재질 셰이더를 다시 짓는다 — 방식 · 집이 바뀔 때만 */
+  private layoutWindowLights(r: RoomObj, d: Design) {
+    const wls = this.windowLights.children as THREE.RectAreaLight[];
+    let wn = 0;
+    if (d.house && this.windowLive()) {
+      for (const w of this.houseWindowRects(r)) {
+        let l = wls[wn++];
+        if (!l) { l = new THREE.RectAreaLight(0xe6edff, WINDOW_NITS, 1, 1); this.windowLights.add(l); }
+        delete l.userData.off; l.width = w.w; l.height = w.h;
+        // 외벽 바깥면 밖에서 안으로 비춘다 — 라이트맵에 굽는 자리(out)와 같다(사용자 2026-12-03 「위치를 외벽의 창 밖에서 빛을 비추게해」)
+        l.position.copy(w.out);
+        l.lookAt(w.out.x + w.dir.x, w.out.y, w.out.z + w.dir.z);
+      }
+    } else {
+      for (const o of d.openings) {
+        if (o.kind !== 'window') continue;
+        const wd = r.walls.find((x) => x.wall === o.wall); if (!wd) continue;
+        // 벽 가운데(wd.p)에서 벽 시작까지 — 벽 프레임 t 를 다시 구하지 않고 room 의 벽 프레임 함수로
+        const fr = wallLine(d, o.wall); if (!fr) continue;
+        const cx = (fr.o[0] + fr.dir[0] * (o.t + o.w / 2)) * S, cz = (fr.o[1] + fr.dir[1] * (o.t + o.w / 2)) * S;
+        let l = wls[wn++];
+        if (!l) { l = new THREE.RectAreaLight(0xe6edff, WINDOW_NITS, 1, 1); this.windowLights.add(l); }
+        delete l.userData.off; l.width = o.w * S; l.height = o.h * S;
+        l.position.set(cx + fr.n[0] * 0.02, (o.sill + o.h / 2) * S, cz + fr.n[1] * 0.02);
+        l.lookAt(cx + fr.n[0], (o.sill + o.h / 2) * S - 0.35, cz + fr.n[1]);
+      }
+    }
+    // 창이 하나뿐이어도 둘은 둔다(남는 것은 밝기 0 · applyRoom) — 창을 하나 더 놓아도 셰이더를 다시 짓지 않게
+    for (; wn < 2; wn++) { let l = wls[wn]; if (!l) { l = new THREE.RectAreaLight(0xe6edff, 0, 0.01, 0.01); this.windowLights.add(l); } l.userData.off = true; l.width = l.height = 0.01; l.position.set(0, -10, 0); }
+    while (wls.length > wn) wls[wls.length - 1].removeFromParent();
+    if (this.winHelpOn) this.updateWinHelp();
+    if (this.lampHelpOn) this.updateLampHelp();
+  }
+  /** 집 창마다 조명 자리 — 창 모델마다 창 크기 그대로(도면 house3d 가 남긴 winRect — 폭 · 높이 · 창턱, 원점 = 개구부 가운데 · 방 쪽 벽면, z+ = 방 안쪽).
+   *  사용자 2026-12-03 「창 크기에 맞춰서 조명 크기를 맞춰서 배치해」 — 예전엔 유리 조각을 0.5m · 3m 칸으로 묶어 창이 쪼개지거나 이웃 창이 합쳐졌다.
+   *  c = 가운데(안쪽 면 2cm 안) · look = 비추는 쪽(안쪽 · 부엌 창 조명과 같이 살짝 아래로) · w · h = 창 폭 · 높이(m) */
+  private houseWindowRects(r: RoomObj): { c: THREE.Vector3; look: THREE.Vector3; w: number; h: number; out: THREE.Vector3; dir: THREE.Vector3 }[] {
+    r.group.updateMatrixWorld(true);
+    const res: { c: THREE.Vector3; look: THREE.Vector3; w: number; h: number; out: THREE.Vector3; dir: THREE.Vector3 }[] = [];
+    const p = new THREE.Vector3(), q = new THREE.Quaternion();
+    r.group.traverse((o) => {
+      const wr = o.userData.winRect as { w: number; h: number; sill: number; t?: number; sky?: boolean } | undefined;
+      if (!wr || wr.sky === false) return;   // 방과 방 사이 창 — 하늘빛이 없다
+      o.getWorldPosition(p); o.getWorldQuaternion(q);
+      const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(q).setY(0).normalize();
+      const c = p.clone().addScaledVector(dir, 0.02); c.y = p.y + wr.sill + wr.h / 2;
+      // out — 같은 창 조명을 라이트맵에 구울 자리: 벽 바깥면 2cm 밖(창틀 · 벽 옆면이 빛을 가린다). 벽 두께를 모르는 예전 도면은 0.2m
+      const out = p.clone().addScaledVector(dir, -((wr.t ?? 0.2) + 0.02)); out.y = c.y;
+      // 창 면과 평행하게(창 크기 그대로) — 예전 부엌 창 조명처럼 아래로 숙이면 판 위쪽이 방 안으로 튀어나왔다(창 조명 위치 보기, 2026-12-03)
+      res.push({ c, look: new THREE.Vector3(c.x + dir.x, c.y, c.z + dir.z), w: Math.max(0.05, wr.w), h: Math.max(0.05, wr.h), out, dir });
+    });
+    return res;
+  }
+  /** 창 조명 위치 보기 — 창마다 조명이 놓이는(놓일) 자리를 주황 반투명 판 + 테두리로. 사용자 2026-12-03 「창 조명의 위치와 크기를 보여줘」.
+   *  「창마다 조명」을 켜지 않아도 놓일 자리를 같은 계산(houseWindowRects)으로 보인다. 환경맵 찍기 · 라이트맵에는 넣지 않는다 */
+  /** 실내 조명 위치 보기 — 집 조명(방마다 메인 · 복도 다운라이트, houseLamps)과 부엌 조명 자리를 원판 + 아래로 40cm 선으로.
+   *  켠 조명 = 노랑 · 꺼진 조명(천장 조명 「없음」 등) = 회색. 천장에 가려도 보이게(깊이 무시). 사용자 2026-12-03 「실내 조명도 체크해서 보이고 안보이게 해」 */
+  private lampHelp = new THREE.Group();
+  private lampHelpOn = false;
+  showLampHelp(on: boolean) { this.lampHelpOn = on; this.updateLampHelp(); this.invalidate(true); }
+  private updateLampHelp() {
+    for (const o of [...this.lampHelp.children]) { o.removeFromParent(); o.traverse((x) => (x as THREE.Mesh).geometry?.dispose()); }
+    if (!this.lampHelp.parent) { this.lampHelp.name = 'lamp-help'; this.scene.add(this.lampHelp); }
+    if (!this.lampHelpOn || !this.room || !this.design) return;
+    const on = (main: boolean) => this.lampK(main) > 0;
+    const mk = (c: string) => ({ fill: new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthTest: false, depthWrite: false }), line: new THREE.LineBasicMaterial({ color: c, depthTest: false }) });
+    const lit = mk('#ffd400'), off = mk('#9a9a9a');
+    const add = (p: THREE.Vector3, r: number, m: { fill: THREE.Material; line: THREE.Material }) => {
+      const d = new THREE.Mesh(new THREE.CircleGeometry(r, 24), m.fill); d.rotation.x = Math.PI / 2; d.position.copy(p); d.renderOrder = 11; this.lampHelp.add(d);
+      const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints([p, p.clone().setY(p.y - 0.4)]), m.line); ln.renderOrder = 11; this.lampHelp.add(ln);
+    };
+    // 집 조명 — 라이트맵에만 굽는 조명(실시간 조명이 아니다). 부엌 방의 조명은 아래 부엌 조명이 맡는다
+    if (this.design.house) { const H = this.design.room.h * S - 0.03; for (const l of houseLamps(this.design)) add(new THREE.Vector3(l.x * S, H, l.z * S), l.kind === 'main' ? 0.14 : 0.06, on(l.kind === 'main') ? lit : off); }
+    for (const l of this.spots()) add(l.getWorldPosition(new THREE.Vector3()), l.userData.main ? 0.14 : 0.06, l.intensity > 0 ? lit : off);
+  }
+  private winHelp = new THREE.Group();
+  private winHelpOn = false;
+  showWindowLights(on: boolean) { this.winHelpOn = on; this.updateWinHelp(); this.invalidate(true); }
+  windowLightRects(): { w: number; h: number; c: number[] }[] {
+    if (!this.room || !this.design) return [];
+    return this.design.house ? this.houseWindowRects(this.room).map((x) => ({ w: x.w, h: x.h, c: x.out.toArray() })) : [];
+  }
+  private updateWinHelp() {
+    for (const o of [...this.winHelp.children]) { o.removeFromParent(); o.traverse((x) => (x as THREE.Mesh).geometry?.dispose()); }
+    if (!this.winHelp.parent) { this.winHelp.name = 'win-light-help'; this.scene.add(this.winHelp); }
+    if (!this.winHelpOn || !this.room || !this.design) return;
+    const rects = this.design.house ? this.houseWindowRects(this.room).map((x) => ({ c: x.out, look: x.out.clone().add(x.dir), w: x.w, h: x.h }))
+      :(this.windowLights.children as THREE.RectAreaLight[]).filter((l) => !l.userData.off).map((l) => ({ c: l.position.clone(), look: l.position.clone().add(l.getWorldDirection(new THREE.Vector3())), w: l.width, h: l.height }));
+    const fill = new THREE.MeshBasicMaterial({ color: '#ffb000', transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
+    const edge = new THREE.LineBasicMaterial({ color: '#ff5a00', depthTest: false });
+    for (const r of rects) {
+      const g = new THREE.Group(); g.position.copy(r.c); g.lookAt(r.look);
+      const pg = new THREE.PlaneGeometry(r.w, r.h);
+      g.add(new THREE.Mesh(pg, fill));
+      const ln = new THREE.LineSegments(new THREE.EdgesGeometry(pg), edge); ln.renderOrder = 10; g.add(ln);
+      // 비추는 방향 — 판 가운데에서 안쪽으로 30cm 선
+      const ag = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 0.3)]);
+      const ar = new THREE.Line(ag, edge); ar.renderOrder = 10; g.add(ar);
+      this.winHelp.add(g);
+    }
+  }
+  /** 창 방식이 바뀌었으면(설정 · 자동이면 성능 단계) 창 조명을 다시 놓는다 */
+  private relayoutWindows() {
+    if (!this.room || !this.design) return;
+    const n0 = this.windowLights.children.length;
+    this.layoutWindowLights(this.room, this.design);
+    this.applyRoom();
+    if (this.windowLights.children.length !== n0) this.envDirty = true;
+    this.invalidate(true);
+  }
   setRoom(r: RoomObj, d: Design) {
     this.liveRoom = false;
     const ghosted = this.ghostOrig.size > 0;
@@ -888,23 +1019,7 @@ export class Stage {
     // 창 빛 — 창마다 안쪽을 비추는 사각 조명(하늘 산란광). 실사 모드에선 끈다(경로 추적은 하늘을 직접 본다)
     // 조명 물체는 그대로 두고 자리 · 크기만 옮긴다 — 새로 만들면 조명 번호(id)가 바뀌어 장면의 모든 재질 셰이더를 다시 지었다(three LightsNode 캐시 키 = 조명 id).
     //   공간을 바꿀 때마다 그래픽 처리가 수 초 멈추고 그동안 3D 가 검게 깜빡였다(사용자 2026-11-10 「공간 변화가 생기면 검게 깜빡」). 창 개수가 바뀔 때만 더하고 뺀다
-    const wls = this.windowLights.children as THREE.RectAreaLight[];
-    let wn = 0;
-    for (const o of d.openings) {
-      if (o.kind !== 'window') continue;
-      const wd = r.walls.find((x) => x.wall === o.wall); if (!wd) continue;
-      // 벽 가운데(wd.p)에서 벽 시작까지 — 벽 프레임 t 를 다시 구하지 않고 room 의 벽 프레임 함수로
-      const fr = wallLine(d, o.wall); if (!fr) continue;
-      const cx = (fr.o[0] + fr.dir[0] * (o.t + o.w / 2)) * S, cz = (fr.o[1] + fr.dir[1] * (o.t + o.w / 2)) * S;
-      let l = wls[wn++];
-      if (!l) { l = new THREE.RectAreaLight(0xe6edff, WINDOW_NITS, 1, 1); this.windowLights.add(l); }
-      delete l.userData.off; l.width = o.w * S; l.height = o.h * S;
-      l.position.set(cx + fr.n[0] * 0.02, (o.sill + o.h / 2) * S, cz + fr.n[1] * 0.02);
-      l.lookAt(cx + fr.n[0], (o.sill + o.h / 2) * S - 0.35, cz + fr.n[1]);
-    }
-    // 창이 하나뿐이어도 둘은 둔다(남는 것은 밝기 0 · applyRoom) — 창을 하나 더 놓아도 셰이더를 다시 짓지 않게
-    for (; wn < 2; wn++) { let l = wls[wn]; if (!l) { l = new THREE.RectAreaLight(0xe6edff, 0, 0.01, 0.01); this.windowLights.add(l); } l.userData.off = true; l.width = l.height = 0.01; l.position.set(0, -10, 0); }
-    while (wls.length > wn) wls[wls.length - 1].removeFromParent();
+    this.layoutWindowLights(r, d);
     // 해 그림자 범위 — 부엌만이 아니라 거실 · 벽 너머 공간까지 방 전체. 예전엔 부엌 크기만 덮어 그 밖(거실)은 그림자가 없어
     // 벽을 뚫은 것처럼 햇빛이 들었다(사용자 지적 2026-11-05)
     const bb = new THREE.Box3().setFromObject(r.group);
@@ -1216,16 +1331,57 @@ export class Stage {
   private envTmp: THREE.RenderTarget | null = null;
   /** 부엌(장면) 환경맵을 찍은 자리 — 빛 탐침의 기준. 예전엔 큐브 카메라 자리를 읽어, 공간 환경맵을 찍은 뒤엔 마지막 공간 자리가 기준이 됐다 */
   private envPos = new THREE.Vector3();
+  /** 장면 환경맵 노드(WebGPU) — 노드 하나를 장면에 고정하고 그 안의 텍스처만 바꾼다. three 는 장면 환경맵(텍스처)이 바뀌면 셰이더 캐시 키가 달라
+   *  같은 재질을 새로 짓는다 — 예전엔 처음 찍을 때 환경맵이 없음 → 임시 → 최종으로 바뀌었다. 키가 하나여야 미리 지은 셰이더(warm)를 그대로 쓴다 */
+  private envFix: ReturnType<typeof pmremTexture> | null = null;
+  private setSceneEnv(tex: THREE.Texture | null) {
+    this.scene.environment = tex;
+    const sc = this.scene as THREE.Scene & { environmentNode: unknown };
+    // PMREM 으로 걸러 둔 실내 환경맵만 — 하늘(경로 추적 등)은 원래 방식(scene.environment)
+    if (!tex || this.raster.kind !== 'webgpu' || tex.mapping !== THREE.CubeUVReflectionMapping) { sc.environmentNode = null; return; }
+    if (!this.envFix) this.envFix = pmremTexture(tex);
+    else if (this.envFix.value !== tex) this.envFix.value = tex;
+    sc.environmentNode = this.envFix;
+  }
+  /** 처음 — 빈(검은) 환경맵을 만들어 걸어 둔다. 장면 환경맵이 처음부터 이 하나라 미리 짓기 · 찍기 · 다 찍은 뒤가 같은 셰이더를 쓴다 */
+  private ensureEnv() {
+    if (this.envRT || !this.raster.ready) return;
+    this.envRT = this.raster.pmremFromCubemap(this.envCube.texture, null);
+    this.setSceneEnv(this.envRT.texture);
+  }
+  /** 아직 한 번도 다 찍지 않았다 — 처음은 한 번에 다 찍는다(아래 updateEnv) */
+  private envFirst = true;
+  /** 처음 열 때 셰이더 · 파이프라인 미리 짓기 — 처음 그리는 프레임이 재질마다 셰이더를 한꺼번에 지어 노트북에서 화면이 26초 멈췄다
+   *  (2026-12-03 노트북 실측 · 이 PC CPU 4배 느림 재현 23.9초 — 그중 셰이더 짓기 · 파이프라인 · 첫 그리기). three compileAsync 는 물체마다 쉬어 가며 짓는다.
+   *  짓는 동안은 그리지 않는다(그리기가 같은 재질을 한 프레임에 몰아 지으면 소용없다). 환경맵 큐브 여섯 면(기본 문맥) + 화면 패스(MRT) 두 벌 */
+  private warmJob: Promise<void> | null = null;
+  private warmed = false;
+  private async warm() {
+    const t0 = performance.now();
+    const r = this.renderer as unknown as { getRenderTarget(): unknown; setRenderTarget(t: unknown, face?: number): void; compileAsync(s: THREE.Object3D, c: THREE.Camera): Promise<void> };
+    this.ensureEnv();
+    // 집 전체가 들어오는 카메라 하나로 — 셰이더 캐시 키는 카메라와 상관없고(시야 밖 물체를 빼는 데만 쓴다), 큐브 여섯 면을 따로 돌면
+    //   물체마다 쉬어 가는 비용이 여섯 배라 고품질 · 창 조명 21개에서 45초 걸렸다(2026-12-03)
+    const box = new THREE.Box3().setFromObject(this.scene), c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+    const half = Math.max(sz.x, sz.z) / 2 + 1, cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.01, sz.y + 40);
+    cam.position.set(c.x, box.max.y + 20, c.z); cam.up.set(0, 0, -1); cam.lookAt(c.x, box.min.y, c.z); cam.updateMatrixWorld(true);
+    // 대상은 다 지을 때까지 그대로 — three 는 셰이더를 지을 때(비동기) 렌더러의 지금 대상을 읽는다(색 공간 · 출력 형식)
+    const rt0 = r.getRenderTarget();
+    try { r.setRenderTarget(this.envCube, 0); await r.compileAsync(this.scene, cam); } finally { r.setRenderTarget(rt0); }
+    await this.raster.warm?.(cam);
+    console.info(`[성능] 셰이더 미리 짓기 ${Math.round(performance.now() - t0)}ms`);
+  }
   private updateEnv() {
     if (this.mode !== 'raster' || !this.raster.ready || !this.design) return;
     this.envDirty = false; this.envAt = performance.now();
+    this.ensureEnv();
     const d = this.design;
     this.envPos.set(d.room.w * S / 2, 1.3, d.room.d * S / 2);
     // 매번 처음부터 두 번만 — 이전 환경맵 위에 계속 찍으면 하얀 닫힌 방에서 빛이 끝없이 불어난다(붙박이장 실측)
     this.envJob = { id: null, pos: this.envPos.clone(), pass: 0, passes: 2, face: 0, ms: 0 };
     this.spaceEnvTodo = [];   // 공간 것은 부엌 것이 끝난 뒤 다시 채운다(envDone)
     // 처음(아직 쓸 환경맵이 없다)은 한 번에 다 찍는다 — 나눠 찍으면 그동안 환경광이 없어 방이 까맣게 보인다(가려진 탭처럼 프레임이 드문 때는 오래)
-    if (!this.envRT) while (this.envJob?.id === null) this.envStep();
+    if (this.envFirst) while (this.envJob?.id === null) this.envStep();
   }
   /** 큐브 한 면 그리기 — three CubeCamera.update 의 한 면 */
   private envFace(i: number) {
@@ -1247,11 +1403,12 @@ export class Stage {
     const j = this.envJob!, t0 = performance.now();
     if (j.face < 6) {
       const sel = this.selBox, selWas = sel?.visible ?? false; if (sel) sel.visible = false;
-      const envWas = this.scene.environment;
-      // 부엌 것 — 첫 번째는 환경맵 없이, 두 번째는 첫 번째 결과로(빛이 한 번 더 돈다). 공간 것은 지금 장면 환경맵 그대로
-      if (j.id === null) this.scene.environment = j.pass === 0 ? null : this.envTmp!.texture;
+      const helpWas = this.winHelp.visible, lampHelpWas = this.lampHelp.visible; this.winHelp.visible = false; this.lampHelp.visible = false;   // 창 조명 위치 보기는 환경맵에 찍지 않는다
+      const envWas = this.scene.environment, kWas = this.scene.environmentIntensity;
+      // 부엌 것 — 첫 번째는 환경맵 없이(세기 0 — 환경맵을 빼면 셰이더가 달라진다), 두 번째는 첫 번째 결과로(빛이 한 번 더 돈다). 공간 것은 지금 장면 환경맵 그대로
+      if (j.id === null) { if (j.pass === 0) this.scene.environmentIntensity = 0; else this.setSceneEnv(this.envTmp!.texture); }
       this.envCam.position.copy(j.pos);
-      try { this.envFace(j.face); } finally { this.scene.environment = envWas; if (sel) sel.visible = selWas; }
+      try { this.envFace(j.face); } finally { if (j.id === null) { this.setSceneEnv(envWas); this.scene.environmentIntensity = kWas; } if (sel) sel.visible = selWas; this.winHelp.visible = helpWas; this.lampHelp.visible = lampHelpWas; }
       j.face++;
     } else {
       this.envCube.texture.needsPMREMUpdate = true;
@@ -1274,7 +1431,8 @@ export class Stage {
   }
   /** 부엌 환경맵을 다 찍었다 — 화면에 걸고, 공간마다 찍을 목록을 채운다 */
   private envDone() {
-    this.scene.environment = this.envRT!.texture;
+    this.envFirst = false;
+    this.setSceneEnv(this.envRT!.texture);
     this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV;
     this.lmEnvSync();
     // 공간마다 환경맵 — 부엌 아닌 공간을 한 프레임에 하나씩 찍는다(아래 captureSpaceEnv)
@@ -1374,32 +1532,54 @@ export class Stage {
   }
   /** 라이트맵을 구울 안쪽 — 집 모드는 집 안 전체(바닥이 깔린 사각형들), 아니면 부엌 + 거실 상자 */
   private insideBoxes(): THREE.Box3 | THREE.Box3[] { return (this.design && houseInsideBoxes(this.design)) ?? this.insideBox(); }
-  /** 공간 라이트맵 조명 — 해 · 창(유리 묶음 바깥면에서 하늘빛). 실시간 조명 값 그대로(해 = lux, 창 = nit) */
-  private lightIn(): LightIn {
-    this.scene.updateMatrixWorld(true);
-    const V = () => new THREE.Vector3();
-    const sunDir = this.sun.position.clone().sub(this.sun.target.position).normalize();
-    const rgb = (c: THREE.Color, k: number) => [c.r * k, c.g * k, c.b * k];
-    const inside = this.insideBox(), mid = inside.getCenter(V()), hb = this.design ? houseInsideBoxes(this.design) : null;
-    // 창 — 유리를 평면(얇은 축 · 15cm)으로 묶어 상자 하나씩. 바깥면 2cm 밖에서 빛이 들어온다(창틀이 가린다). 거실 창도 — 트인 곳으로 부엌까지 들어온다
+  /** 창 — 유리를 평면(얇은 축 · 15cm)으로 묶어 상자 하나씩, 얇은 축(ax)과 안쪽 방향(n). 라이트맵 굽기(lightIn)와 창마다 조명(layoutWindowLights)이 같이 쓴다.
+   *  mid = 안쪽 기준점(기본: 부엌 안 상자 가운데). 집 모드는 창 가운데에서 양쪽 0.4m 를 찔러 바닥이 깔린 쪽을 안쪽으로 */
+  private windowGroups(root: THREE.Object3D, d: Design | null, mid?: THREE.Vector3): { b: THREE.Box3; ax: number; n: THREE.Vector3 }[] {
+    root.updateMatrixWorld(true);
+    const V = () => new THREE.Vector3(), m = mid ?? this.insideBox().getCenter(V()), hb = d ? houseInsideBoxes(d) : null;
     const groups = new Map<string, THREE.Box3>();
-    this.room?.group.traverse((o) => {
+    root.traverse((o) => {
       if (o.name !== 'window-glass' || !(o as THREE.Mesh).isMesh) return;
       const b = new THREE.Box3().setFromObject(o), s = b.getSize(V());
       const ax = s.x < s.y && s.x < s.z ? 0 : s.y < s.z ? 1 : 2, c = b.getCenter(V());
       const k = `${ax}|${Math.round(c.getComponent(ax) / 0.15)}|${Math.round(c.getComponent((ax + 1) % 3) / 0.5)}|${Math.round(c.getComponent((ax + 2) % 3) / 3)}`;
       const g = groups.get(k); if (g) g.union(b); else groups.set(k, b);
     });
+    const out: { b: THREE.Box3; ax: number; n: THREE.Vector3 }[] = [];
+    for (const [k, b] of groups) {
+      const ax = +k.split('|')[0], c = b.getCenter(V());
+      const n = V(); n.setComponent(ax, Math.sign(m.getComponent(ax) - c.getComponent(ax)) || 1);
+      // 집 모드 — 창의 안쪽은 「부엌 가운데 쪽」이 아니라 집 안(바닥이 깔린 곳) 쪽이다(다른 방 창 · 꺾인 집)
+      if (hb) { const pr = c.clone(); pr.y = 0.5; const tst = (sg: number) => { pr.setComponent(ax, c.getComponent(ax) + sg * 0.4); return hb.some((bx) => bx.containsPoint(pr)); }; const ip = tst(1), im = tst(-1); if (ip !== im) n.setComponent(ax, ip ? 1 : -1); }
+      out.push({ b, ax, n });
+    }
+    return out;
+  }
+  /** 공간 라이트맵 조명 — 해 · 창(유리 묶음 바깥면에서 하늘빛). 실시간 조명 값 그대로(해 = lux, 창 = nit) */
+  private lightIn(): LightIn {
+    this.scene.updateMatrixWorld(true);
+    const V = () => new THREE.Vector3();
+    const sunDir = this.sun.position.clone().sub(this.sun.target.position).normalize();
+    const rgb = (c: THREE.Color, k: number) => [c.r * k, c.g * k, c.b * k];
+    const inside = this.insideBox(), mid = inside.getCenter(V());
+    // 창 — 유리 묶음(windowGroups) 바깥면 2cm 밖에서 빛이 들어온다(창틀이 가린다). 거실 창도 — 트인 곳으로 부엌까지 들어온다
     const wins: LightIn['wins'] = [];
     // 창 하늘빛 — 굽기 엔진이 쓰는 하늘 그림(public/env/sky.hdr)의 지평선 근처 평균 휘도(선형 rgb 0.23 · 0.33 · 0.49, 2026-11-17 실측)에 맞춘다.
     //   예전엔 실시간 창 면광원과 같은 값(흰빛 1 × 창 빛 1.8)이라 2 ~ 5 배 밝고 하얘서 그늘이 햇빛 자리만큼 밝았다 — 바닥 햇빛 · 나무색 번짐이 묻혔다.
     //   창 빛 설정은 기본(1.8) 대비 배율로만 쓴다
-    const wc = new THREE.Color(0.23, 0.33, 0.49), wi = this.roomCfg.sky / 1.8;
-    for (const [k, b] of groups) {
-      const ax = +k.split('|')[0], c = b.getCenter(V()), s = b.getSize(V());
-      const n = V(); n.setComponent(ax, Math.sign(mid.getComponent(ax) - c.getComponent(ax)) || 1);
-      // 집 모드 — 창의 안쪽은 「부엌 가운데 쪽」이 아니라 집 안(바닥이 깔린 곳) 쪽이다(다른 방 창 · 꺾인 집). 창 가운데에서 양쪽 0.4m 를 찔러 본다
-      if (hb) { const pr = c.clone(); pr.y = 0.5; const tst = (sg: number) => { pr.setComponent(ax, c.getComponent(ax) + sg * 0.4); return hb.some((bx) => bx.containsPoint(pr)); }; const ip = tst(1), im = tst(-1); if (ip !== im) n.setComponent(ax, ip ? 1 : -1); }
+    const wc = new THREE.Color(0.23, 0.33, 0.49), wi = this.roomCfg.sky / 1.8 * (this.roomCfg.win ?? 1);
+    // 집 모드 — 창 조명(houseWindowRects: 외벽 창마다 창 크기 그대로)을 그대로 굽는다. 창 조명이 먼저 있고 라이트맵은 그 빛을 받은 결과다
+    //   (사용자 2026-12-03 「빛을 받는게 먼저고 그 후 라이트맵 굽는게 되어야 하지 않아?」). 예전엔 굽기만 유리 조각 묶음(실내 창 포함)에서 따로 빛을 넣어
+    //   창 조명과 자리 · 세기가 달랐다. 창 방식(창마다 조명 · 라이트맵만)과 상관없이 같은 창에서 굽는다 — 라이트맵 면은 실시간 창 조명을 받지 않으니 두 번 더해지지 않는다
+    const rects = this.room && this.design?.house ? this.houseWindowRects(this.room) : [];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const r of rects) {
+      const u = new THREE.Vector3().crossVectors(up, r.dir).normalize().multiplyScalar(r.w / 2), v = new THREE.Vector3(0, r.h / 2, 0);
+      wins.push({ c: r.out.toArray(), u: u.toArray(), v: v.toArray(), n: r.dir.toArray(), rgb: rgb(wc, wi) });
+    }
+    // 부엌만 있는 방 · 창 크기(winRect)가 없는 예전 집 — 유리 묶음에서
+    for (const { b, ax, n } of this.room && !rects.length ? this.windowGroups(this.room.group, this.design ?? null, mid) : []) {
+      const c = b.getCenter(V()), s = b.getSize(V());
       c.setComponent(ax, (n.getComponent(ax) > 0 ? b.min : b.max).getComponent(ax) - n.getComponent(ax) * 0.02);
       const ua = (ax + 1) % 3, va = (ax + 2) % 3, u = V(), v = V();
       u.setComponent(ua, s.getComponent(ua) / 2); v.setComponent(va, s.getComponent(va) / 2);
@@ -1413,11 +1593,15 @@ export class Stage {
       spots.push({ p: p.toArray(), d: dd.toArray(), cosO: Math.cos(l.angle), cosI: Math.cos(l.angle * (1 - l.penumbra)), rgb: rgb(l.color, l.intensity), bake: !l.castShadow || !!l.userData.main });
     });
     // 집 조명(방마다 메인 · 복도 다운라이트 — houseLights) — 라이트맵에만 굽는다(실시간 조명이 아니다). 세기 · 색은 부엌 조명과 같은 기준(실내 조명 패널)
-    if (this.design?.house && this.roomCfg.lamp > 0) {
-      const col = kelvinColor(this.roomCfg.kelvin).multiply(new THREE.Color(this.roomCfg.lampColor ?? '#ffffff')), H = this.design.room.h * S - 0.02;
+    // 천장 조명 「없음」이면 공간 조명도 0 — 기본 밝기는 창 빛과 햇빛만으로(사용자 2026-12-03 「천장 조명이 일단 없는 상태에서 기본 창에서 들어오는 빛과 햇빛 만으로
+    //   기본 밝기값을 맞춰야해」 · 「공간에 조명 값을 0으로해」). 예전엔 「없음」이어도 실내 조명 세기(기본 0.3)로 방마다 42개를 구웠다
+    //   메인 · 다운라이트는 세기가 따로(lampK) — 천장 조명 구성(메인만 · 다운라이트만)도 굽기에 따른다. 예전엔 「메인만」이어도 다운라이트까지 구웠다
+    if (this.design?.house && this.roomCfg.ceiling !== 'none') {
+      const H = this.design.room.h * S - 0.02;
       for (const l of houseLamps(this.design)) {
-        const main = l.kind === 'main', a = main ? 1.1 : 0.75, pen = main ? 0.7 : 0.6;
-        spots.push({ p: [l.x * S, H, l.z * S], d: [0, -1, 0], cosO: Math.cos(a), cosI: Math.cos(a * (1 - pen)), rgb: rgb(col, (main ? MAIN_CD : DOWNLIGHT_CD) * this.roomCfg.lamp), bake: true });
+        const main = l.kind === 'main', k = this.lampK(main), a = main ? 1.1 : 0.75, pen = main ? 0.7 : 0.6;
+        if (k <= 0) continue;
+        spots.push({ p: [l.x * S, H, l.z * S], d: [0, -1, 0], cosO: Math.cos(a), cosI: Math.cos(a * (1 - pen)), rgb: rgb(this.lampCol(main), (main ? MAIN_CD : DOWNLIGHT_CD) * k), bake: true });
       }
     }
     return { sunDir: sunDir.toArray(), sunRgb: rgb(this.sun.color, this.sun.intensity), spots, wins };
@@ -1862,7 +2046,7 @@ export class Stage {
   /* ───────── 조명 패널 ───────── */
   private saveLight() { try { localStorage.setItem(LIGHT_KEY, JSON.stringify({ sun: this.sunCfg, room: this.roomCfg, shadow: this.shadowCfg, sunUser: this.sunUser })); } catch { /* 이번 화면엔 반영 */ } }
   setSun(p: Partial<Sun>) { if ('azimuth' in p || 'elevation' in p) this.sunUser = true; Object.assign(this.sunCfg, p); this.applySun(); this.saveLight(); this.pushLight(); this.invalidate(true); }
-  setRoomLight(p: Partial<RoomLight>) { Object.assign(this.roomCfg, p); this.applyRoom(); this.saveLight(); this.pushLight(); this.invalidate(true); }
+  setRoomLight(p: Partial<RoomLight>) { Object.assign(this.roomCfg, p); if ('windowMode' in p) this.relayoutWindows(); this.applyRoom(); this.saveLight(); this.pushLight(); this.invalidate(true); }
   setShadow(p: Partial<ShadowCfg>) { Object.assign(this.shadowCfg, p); this.applySun(); this.saveLight(); this.invalidate(true); }
   /** 해를 방 가운데 기준으로 처음 자리로 — 방위 · 고도를 창 바깥 쪽으로 다시 */
   resetSunAuto() { this.sunUser = false; this.saveLight(); }
@@ -1886,18 +2070,28 @@ export class Stage {
     (this.sun.shadow as THREE.LightShadow & { intensity?: number }).intensity = k;
     for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow) (l.shadow as THREE.LightShadow & { intensity?: number }).intensity = k; }
   }
+  /** 조명 세기 — 메인(lampMain) · 다운라이트(lamp) 따로, 천장 조명 구성에서 끈 쪽은 0 */
+  private lampK(main: boolean) {
+    const { ceiling, lamp, lampMain } = this.roomCfg;
+    const on = ceiling === 'both' || (ceiling === 'main' && main) || (ceiling === 'down' && !main);
+    return on ? (main ? lampMain ?? lamp : lamp) : 0;
+  }
+  /** 빛 색 — 색온도 × 고른 색(흰색이면 색온도 그대로, 붙박이장 플래너와 같음). 다운라이트는 따로 정한 값이 있으면 그것 */
+  private lampCol(main: boolean) {
+    const c = this.roomCfg, k = main ? c.kelvin : c.kelvinDown ?? c.kelvin, hex = main ? c.lampColor : c.lampColorDown ?? c.lampColor;
+    return kelvinColor(k).multiply(new THREE.Color(hex ?? '#ffffff'));
+  }
   private applyRoom() {
     const { sky, lamp, kelvin, env, exposure, ceiling } = this.roomCfg;
-    // 빛 색 — 색온도 × 고른 색(흰색이면 색온도 그대로, 붙박이장 플래너와 같음)
-    const col = kelvinColor(kelvin).multiply(new THREE.Color(this.roomCfg.lampColor ?? '#ffffff'));
     // 천장 조명 구성 — 고르지 않은 것은 밝기 0(숨기지 않는다: 조명 개수가 바뀌면 셰이더를 다시 짓는다)
     const on = (l: THREE.Object3D) => ceiling === 'both' || (ceiling === 'main' && !!l.userData.main) || (ceiling === 'down' && !l.userData.main);
-    for (const l of this.windowLights.children as THREE.RectAreaLight[]) l.intensity = l.userData.off ? 0 : WINDOW_NITS * sky;
+    for (const l of this.windowLights.children as THREE.RectAreaLight[]) l.intensity = l.userData.off ? 0 : WINDOW_NITS * sky * (this.roomCfg.win ?? 1);
     this.windowLights.visible = this.mode === 'raster' && sky > 0;
     this.envDirty = true; this.scheduleSpaceAO?.();
-    for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (!l.isSpotLight) continue; l.intensity = on(l) ? (l.userData.cd ?? DOWNLIGHT_CD) * lamp : 0; l.color.copy(col); }
+    for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (!l.isSpotLight) continue; l.intensity = on(l) ? (l.userData.cd ?? DOWNLIGHT_CD) * (l.userData.main ? this.roomCfg.lampMain ?? lamp : lamp) : 0; l.color.copy(this.lampCol(!!l.userData.main)); }
     // 등기구 — 켠 조명만 보인다(어디에 달렸는지 보이게)
     this.spots().forEach((l, i) => { const fx = this.lampFx.children[i]; if (fx) fx.visible = on(l); });
+    if (this.lampHelpOn) this.updateLampHelp();   // 켬 · 끔 색
     // 창밖 하늘 = 「창 빛」 — 해 세기와 따로(붙박이장 skyLevel 과 같은 식)
     this.skyK = THREE.MathUtils.clamp(sky / 2, 0.02, 2);
     if (this.scene.background && (this.scene.background as THREE.Texture).isTexture) this.scene.backgroundIntensity = 0.9 * this.skyK * this.outsideGain;
@@ -2091,7 +2285,7 @@ export class Stage {
     return {
       // 해 세기는 실시간과 같은 값 — 예전엔 굽기에만 1.4 배를 보내 두 화면의 햇빛 자리 밝기가 달랐다(2026-11-17 같은 시점 비교)
       sun: { azimuth: az, elevation: el, intensity: this.sun.intensity }, sunTarget: this.sun.target.position.toArray(),
-      spot: { intensity: DOWNLIGHT_CD * this.roomCfg.lamp, color: kelvinColor(this.roomCfg.kelvin).getHex() }, glow: { intensity: Math.max(0.05, this.roomCfg.lamp * 2.2), color: kelvinColor(this.roomCfg.kelvin).getHex() },
+      spot: { intensity: DOWNLIGHT_CD * this.roomCfg.lamp, color: this.lampCol(false).getHex() }, glow: { intensity: Math.max(0.05, this.roomCfg.lamp * 2.2), color: kelvinColor(this.roomCfg.kelvin).getHex() },
       exposure: this.renderer.toneMappingExposure,
     };
   }
@@ -2188,8 +2382,8 @@ export class Stage {
     // 경로 추적은 손을 떼면 바로 멈춰야 수렴을 시작한다
     this.controls.enableDamping = mode === 'raster';
     if (mode === 'gpupt') { this.scene.updateMatrixWorld(true); }
-    if (sky) { this.scene.environment = sky; this.scene.environmentIntensity = 1; }
-    else if (this.rasterEnv) { this.scene.environment = this.rasterEnv.env; this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV; this.lmEnvSync(); }
+    if (sky) { this.setSceneEnv(sky); this.scene.environmentIntensity = 1; }
+    else if (this.rasterEnv) { this.setSceneEnv(this.rasterEnv.env); this.scene.environmentIntensity = this.roomCfg.env * RASTER_ENV; this.lmEnvSync(); }
     // 공간 라이트맵은 실시간에서만 — 경로 추적 · 굽기 · 서펠은 빛을 직접 계산한다
     if (mode === 'raster') { this.envDirty = true; this.scheduleSpaceAO(); } else clearSpaceAO();
     this.applyShadowStrength();
@@ -2452,6 +2646,11 @@ export class Stage {
       this.sun.shadow.needsUpdate = true;
       // 꺼진(밝기 0) 조명은 그림자 맵을 그리지 않는다 — 예전엔 천장 조명 「없음」이어도 메인 조명 그림자 맵(2048²)을 매 프레임 그렸다
       for (const o of this.lamps.children) { const l = o as THREE.SpotLight; if (l.isSpotLight && l.castShadow && l.intensity > 0) l.shadow.needsUpdate = true; }
+    }
+    // 처음 열 때 — 셰이더 · 파이프라인을 다 지을 때까지 그리지 않는다(warm)
+    if (!this.warmed && this.mode === 'raster' && this.raster.kind === 'webgpu' && this.raster.ready && this.design) {
+      if (!this.warmJob) this.warmJob = this.warm().catch((e) => console.warn('[성능] 셰이더 미리 짓기 실패 — 그냥 그린다', e)).finally(() => { this.warmed = true; this.warmJob = null; this.invalidate(true); });
+      return;
     }
     const pt3 = performance.now();
     if (this.envJob) { if (this.raster.ready) this.envStep(); }

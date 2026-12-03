@@ -26,6 +26,8 @@ export class PlanView {
   showFlow = true;
   /** 집 모드 — 가져온 평면도 그림을 반투명으로 맨 위에 겹쳐 그리기(도면과 배치 대조) */
   showOverlay = false;
+  /** 도면만 — 만든 평면도를 숨기고 불러온 도면 그림만(사용자 2026-12-03 「평면도에 도면만 보는 기능」 → 원본 도면 그림만) */
+  onlyDrawing = false;
   flowBox?: HTMLElement;
   /** 설비 층(mep.ts) — 머리 「설비」 단추로 켜고, 아래 요약 줄 칩으로 종류별 켜고 끈다. 인입점 · 콘센트는 끌어 옮기고 누르면 메뉴 */
   showMep = false;
@@ -341,8 +343,11 @@ export class PlanView {
     this.drawFlow(top, svg);
     this.drawMep(svg);
     document.getElementById('pz-ovl')?.toggleAttribute('hidden', !H || !d.houseImg);
+    document.getElementById('pz-only')?.toggleAttribute('hidden', !H || !d.houseImg);
     document.getElementById('pz-edit')?.toggleAttribute('hidden', !H);     // 도면 편집 — 집 모드에서만     // 도면 단추는 그림이 있는 집 모드에서만
-    if (H && this.showOverlay) drawOverlay(d, svg);
+    const only = !!H && this.onlyDrawing && !!d.houseImg;
+    if (only) svg.replaceChildren();   // 벽 · 방 · 부엌 · 동선 · 설비를 다 걷어 내고 도면 그림만
+    if (H && (this.showOverlay || only)) drawOverlay(d, svg, only);
     this.uprightText();
   }
 
@@ -654,13 +659,13 @@ export class PlanView {
 }
 
 /** 가져온 평면도 그림 겹치기 — 그림 화소 → 집 좌표는 house.axis(화소, mm 짝 처음 · 끝)로, 엔진 좌표는 houseAt 을 빼서. 눌러지지 않는 맨 위 층 */
-function drawOverlay(d: Design, svg: SVGGElement) {
+function drawOverlay(d: Design, svg: SVGGElement, full = false) {
   const h = d.house!, at = d.houseAt!, img = d.houseImg, sz = h.img as { w: number; h: number } | undefined;
   if (!img || !sz) return;
   const ax = (h as { axis?: { x: [number, number][]; z: [number, number][] } }).axis;
   const lin = (pts: [number, number][] | undefined) => { if (!pts || pts.length < 2) return { a: 0, s: h.scale }; const p = pts[0], q = pts[pts.length - 1], s = (q[1] - p[1]) / (q[0] - p[0] || 1); return { a: p[1] - p[0] * s, s }; };
   const X = lin(ax?.x), Z = lin(ax?.z);
-  const im = el('image', { href: img, x: X.a - at.x, y: Z.a - at.z, width: sz.w * X.s, height: sz.h * Z.s, preserveAspectRatio: 'none', class: 'p-overlay' }, svg);
+  const im = el('image', { href: img, x: X.a - at.x, y: Z.a - at.z, width: sz.w * X.s, height: sz.h * Z.s, preserveAspectRatio: 'none', class: full ? 'p-overlay full' : 'p-overlay' }, svg);
   im.setAttribute('pointer-events', 'none');
 }
 /** 집 모드 — 집 전체 범위(엔진 좌표 mm) */
@@ -691,7 +696,12 @@ function drawHouse(d: Design, svg: SVGGElement, picked: Set<string> | null = nul
     const p0 = a[k] + s * o.at, p1 = p0 + s * o.w, lo = Math.min(p0, p1), hi = Math.max(p0, p1), c = hz ? a[1] : a[0];
     el('rect', hz ? { x: lo, y: c - w.t / 2, width: hi - lo, height: w.t, class: 'p-hgap' } : { x: c - w.t / 2, y: lo, width: w.t, height: hi - lo, class: 'p-hgap' }, g);
     if (o.kind === 'window') el('line', hz ? { x1: lo, y1: c, x2: hi, y2: c, class: 'p-hwin' } : { x1: c, y1: lo, x2: c, y2: hi, class: 'p-hwin' }, g);
-    else if (o.kind === 'door') {
+    else if (o.kind === 'slide') {
+      // 미닫이문 — 엇갈린 두 짝(가운데 겹침)
+      const m = (lo + hi) / 2, ov = (hi - lo) * 0.06, q = w.t / 5;
+      el('line', hz ? { x1: lo, y1: c - q, x2: m + ov, y2: c - q, class: 'p-hdoor' } : { x1: c - q, y1: lo, x2: c - q, y2: m + ov, class: 'p-hdoor' }, g);
+      el('line', hz ? { x1: m - ov, y1: c + q, x2: hi, y2: c + q, class: 'p-hdoor' } : { x1: c + q, y1: m - ov, x2: c + q, y2: hi, class: 'p-hdoor' }, g);
+    } else if (o.kind === 'door') {
       // 문 — 경첩 자리에서 열리는 쪽으로 문짝 선 + 4분의 1 호
       const hp = (o.hinge === 1 ? p1 : p0), fp = (o.hinge === 1 ? p0 : p1), sd = (o.side ?? 1) * (w.t / 2), r = o.w, dir = sd > 0 ? 1 : -1;
       const P = (along: number, across: number) => (hz ? [along, c + across] : [c + across, along]);

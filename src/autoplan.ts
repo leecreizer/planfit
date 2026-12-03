@@ -625,8 +625,20 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     const wallAtStart = prevWall(run.wall) !== d.openWall || d.wing.b >= BASE_D, wallAtEnd = nextWall(run.wall) !== d.openWall || d.wing.a >= BASE_D;
     // 상부장은 벽에 붙지 않으면 EP — 옆 줄 냉장고가 코너에 선 자리(냉장고 깊이만큼 비움)는 상부장 끝이 허공이라 EP. 팬트리는 그 EP(키큰장)가 받는다
     const openStart = run.cornerStart === 'skip' && !!run.fridgeCornerStart && !run.pantryStart, openEnd = run.cornerEnd === 'skip' && !!run.fridgeCornerEnd && !run.pantryEnd;
-    if ((run.a <= 1 && wallAtStart) || run.cornerStart === 'skip') { joinB.push(run.a); if (!openStart) joinU.push(run.cornerStart === 'skip' ? run.wa : run.a); }
-    if ((run.b >= run.L - 1 && wallAtEnd) || run.cornerEnd === 'skip') { joinB.push(run.b); if (!openEnd) joinU.push(run.cornerEnd === 'skip' ? run.wb : run.b); }
+    // 맞닿는 벽의 모서리 옆에 창 · 문 · 트인 곳이 있으면 장 옆면이 드러난다 — 벽 코너라도 EP. 사용자 2026-12-03 「오픈되서 보이는 곳은 EP 마감처리 해야해」
+    //   (나인원한남 — 1번 벽 끝이 2번 벽 큰 창(모서리 10mm 부터) 옆이라 50 채움만 두고 하부장 · 상부장 옆면이 창 너머로 드러났다).
+    //   하부장은 바닥까지 트인 곳(문 · 통로 · 창대가 상판 아래인 창), 상부장은 위 끝이 상부장 밑(1450)보다 높은 개구부. 모서리에서 장 깊이 안이면
+    //   corner = 그 벽의 어느 끝이 이 줄과 만나는 모서리인가(시작 쪽 줄은 앞 벽의 끝, 끝 쪽 줄은 다음 벽의 시작)
+    const sideOpen = (w: WallId, corner: 'start' | 'end', depth: number, upper: boolean) => d.openings.some((o) => {
+      if (o.wall !== w || !(o.kind === 'door' || o.kind === 'window' || o.kind === 'open')) return false;
+      const gap = corner === 'start' ? o.t : wallLength(d.room, w) - (o.t + o.w);
+      return gap <= depth && (upper ? o.sill + o.h > 1450 : o.sill < 850);
+    });
+    const plainStart = run.a <= 1 && wallAtStart && !run.cornerStart, plainEnd = run.b >= run.L - 1 && wallAtEnd && !run.cornerEnd;
+    const sideB0 = plainStart && sideOpen(prevWall(run.wall), 'end', BASE_D, false), sideU0 = plainStart && sideOpen(prevWall(run.wall), 'end', WALL_D, true);
+    const sideB1 = plainEnd && sideOpen(nextWall(run.wall), 'start', BASE_D, false), sideU1 = plainEnd && sideOpen(nextWall(run.wall), 'start', WALL_D, true);
+    if ((run.a <= 1 && wallAtStart) || run.cornerStart === 'skip') { if (!sideB0) joinB.push(run.a); if (!openStart && !sideU0) joinU.push(run.cornerStart === 'skip' ? run.wa : run.a); }
+    if ((run.b >= run.L - 1 && wallAtEnd) || run.cornerEnd === 'skip') { if (!sideB1) joinB.push(run.b); if (!openEnd && !sideU1) joinU.push(run.cornerEnd === 'skip' ? run.wb : run.b); }
     /** 키큰장 묶음(냉장고 · 카페장) 구간 — 상부장 · 벽 마감을 끊는다 */
     const groupSpans: [number, number][] = [];
 

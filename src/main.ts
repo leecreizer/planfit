@@ -18,7 +18,7 @@ import type { HouseInfo, KitchenMarks } from './house';
 import { applyNonStandard, autoPlan, upperBottomOf, FRIDGE_SPEC, fridgeSpec, STYLE_LABEL, widthsOf, wallBlocks, BASE_D, WALL_D, CORNER_D, COUNTER_D, type Candidate, type Frame, type Item } from './autoplan';
 import { buildKitchen, buildSplashes, setDoors, type KitchenObj } from './kitchen3d';
 import { splashLayout } from './splash';
-import { firstQuality } from './perf';
+import { firstQuality, HEAVY_POST, tierCaps } from './perf';
 import type { DoorPart } from './cabinet3d';
 import { doorGaps, loadCatalog, texUrl, usableDoors, type DoorDef, type GradeDef, type KitchenCatalog, type ModuleDef } from './kjlLib';
 import { DINING_SETS, DINING_SHAPES, buildDining, diningOf, diningPlace } from './dining3d';
@@ -32,7 +32,7 @@ import {
   type Clearance, type Design, type FixKey, type LayoutKind, type Opening, type OpeningKind, type StyleKind, type WallId, type WallSpace, type IslandStyle, type SplashCfg,
 } from './plan';
 import { buildRoom, liveOpening } from './room3d';
-import { CEILING_LIGHTS, OUTDOOR, QUALITY_TIERS, Stage, type CeilingLight, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind, type ViewLook } from './scene';
+import { CEILING_LIGHTS, OUTDOOR, QUALITY_TIERS, Stage, WINDOW_MODES, type CeilingLight, type WindowMode, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind, type ViewLook } from './scene';
 import { POST_DEFAULTS, type PostSettings } from './render/raster';
 import * as THREE from 'three';
 import { applyPrompt } from './prompt';
@@ -3351,6 +3351,14 @@ const setMenuOn = (b: HTMLElement, on: boolean) => { menuOn.set(b, on); paintMen
 { const mo = new MutationObserver(paintMenus); for (const [, p] of MENUS) mo.observe(p, { attributes: true, attributeFilter: ['hidden'] }); }
 $('#t-sun').addEventListener('click', () => togglePop(sunPanel));
 // 실내 조명 — 천장 조명 구성(기본 없음 = 설치 전) · 세기 · 색온도 · 빛 색. 「없음」이면 나머지 칸을 숨긴다
+// 창 빛 방식 — 자동(저사양이면 라이트맵만) · 창마다 조명 · 라이트맵만(사용자 2026-12-03 「창마다 조명 추가하고 성능 저하시 라이트맵 창 빛 굽기로 변경 설정 가능하게해」)
+const winSel = $<HTMLSelectElement>('#win-mode');
+WINDOW_MODES.forEach(([v, t]) => winSel.append(new Option(t, v)));
+const syncWinMode = () => { winSel.value = stage.roomCfg.windowMode ?? 'auto'; winSel.title = `지금: ${stage.windowLive() ? '창마다 조명' : '라이트맵만'}`; };
+winSel.addEventListener('change', () => { stage.setRoomLight({ windowMode: winSel.value as WindowMode }); syncWinMode(); });
+syncWinMode();
+$<HTMLInputElement>('#win-help').addEventListener('change', (e) => stage.showWindowLights((e.target as HTMLInputElement).checked));
+$<HTMLInputElement>('#lamp-help').addEventListener('change', (e) => stage.showLampHelp((e.target as HTMLInputElement).checked));
 const ceilSel = $<HTMLSelectElement>('#ceil-sel');
 CEILING_LIGHTS.forEach(([v, t]) => ceilSel.append(new Option(t, v)));
 const syncLampRows = () => { ceilSel.value = stage.roomCfg.ceiling; document.querySelectorAll<HTMLElement>('#sun-panel .lamp-row').forEach((x) => (x.hidden = stage.roomCfg.ceiling === 'none')); };
@@ -3361,18 +3369,19 @@ ceilSel.addEventListener('change', () => {
 });
 // 빛 색 — 자주 쓰는 색 칩 + 직접 고르기. 색온도와 곱해진다(흰색 = 색온도 그대로, 붙박이장 플래너와 같음)
 const LAMP_COLORS: [string, string][] = [['#ffffff', '흰색(색온도대로)'], ['#ffe2b8', '웜 앰버'], ['#ffd0d6', '로즈'], ['#d7e8ff', '쿨 블루'], ['#d9f2df', '민트'], ['#e6d9ff', '라벤더']];
-const lampColIn = $<HTMLInputElement>('#lamp-col'), lampChips = $('#lamp-colors');
-const setLampColor = (c: string) => {
-  stage.setRoomLight({ lampColor: c }); lampColIn.value = c;
-  lampChips.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLButtonElement).dataset.c === c));
-};
-for (const [c, name] of LAMP_COLORS) {
-  const b = document.createElement('button'); b.type = 'button'; b.dataset.c = c; b.title = name; b.style.background = c;
-  b.addEventListener('click', () => setLampColor(c)); lampChips.append(b);
+// 메인 · 다운라이트 빛 색을 따로(사용자 2026-12-03 「다운라이트 색도 다르게 조정되게해」) — 다운라이트는 정한 적 없으면 메인 색
+for (const [chipsSel, inSel, key] of [['#lamp-colors', '#lamp-col', 'lampColor'], ['#lamp-colors-down', '#lamp-col-down', 'lampColorDown']] as const) {
+  const colIn = $<HTMLInputElement>(inSel), chips = $(chipsSel);
+  const cur = () => (key === 'lampColor' ? stage.roomCfg.lampColor : stage.roomCfg.lampColorDown ?? stage.roomCfg.lampColor) ?? '#ffffff';
+  const mark = (c: string) => chips.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLButtonElement).dataset.c === c));
+  const set = (c: string) => { stage.setRoomLight({ [key]: c }); colIn.value = c; mark(c); };
+  for (const [c, name] of LAMP_COLORS) {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.c = c; b.title = name; b.style.background = c;
+    b.addEventListener('click', () => set(c)); chips.append(b);
+  }
+  colIn.addEventListener('input', () => set(colIn.value));
+  mark(cur()); colIn.value = cur();
 }
-lampColIn.addEventListener('input', () => setLampColor(lampColIn.value));
-lampChips.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLButtonElement).dataset.c === stage.roomCfg.lampColor));
-lampColIn.value = stage.roomCfg.lampColor ?? '#ffffff';
 syncLampRows();
 $('#t-post').addEventListener('click', () => togglePop(postPanel));
 // 조명 슬라이더 — 옆 칸에 숫자로 직접 넣을 수도 있다(붙박이장 플래너와 같음)
@@ -3383,10 +3392,13 @@ const sliders: Slider[] = [
   { id: '#sun-in', get: () => stage.sunCfg.intensity, set: (v) => stage.setSun({ intensity: v }) },
   { id: '#sun-k', get: () => stage.sunCfg.kelvin, set: (v) => stage.setSun({ kelvin: v }) },
   { id: '#sky', get: () => stage.roomCfg.sky, set: (v) => stage.setRoomLight({ sky: v }) },
+  { id: '#win', get: () => stage.roomCfg.win ?? 1, set: (v) => stage.setRoomLight({ win: v }) },
   { id: '#sh-str', get: () => stage.shadowCfg.strength, set: (v) => stage.setShadow({ strength: v }) },
   { id: '#sh-soft', get: () => stage.shadowCfg.soft, set: (v) => stage.setShadow({ soft: v }) },
+  { id: '#lamp-main', get: () => stage.roomCfg.lampMain ?? stage.roomCfg.lamp, set: (v) => stage.setRoomLight({ lampMain: v }) },
   { id: '#lamp', get: () => stage.roomCfg.lamp, set: (v) => stage.setRoomLight({ lamp: v }) },
   { id: '#kelvin', get: () => stage.roomCfg.kelvin, set: (v) => stage.setRoomLight({ kelvin: v }) },
+  { id: '#kelvin-down', get: () => stage.roomCfg.kelvinDown ?? stage.roomCfg.kelvin, set: (v) => stage.setRoomLight({ kelvinDown: v }) },
   { id: '#envi', get: () => stage.roomCfg.env, set: (v) => stage.setRoomLight({ env: v }) },
   { id: '#expo', get: () => stage.roomCfg.exposure, set: (v) => stage.setRoomLight({ exposure: v }) },
 ];
@@ -3425,7 +3437,8 @@ document.querySelectorAll<HTMLElement>('[data-preset]').forEach((b) => b.addEven
   const { turn, ...sun } = p.sun;
   // 시간대 방위 = 창 바깥 쪽 자동 방위 + 그 시간대 돌림(기본 해 방위의 SUN_TURN 과 따로)
   stage.setSun({ ...sun, ...(turn != null ? { azimuth: stage.sunAuto + turn } : {}) });
-  stage.setRoomLight(p.room); syncSliders();
+  // 시간대 조명 세기는 메인 · 다운라이트 같이(나눠 둔 세기를 시간대가 한 값으로 맞춘다)
+  stage.setRoomLight({ ...p.room, ...(p.room.lamp != null ? { lampMain: p.room.lamp } : {}) }); syncSliders();
 }));
 // 후처리 — 실시간 화면에만. 바꾸는 즉시 반영하고 이 브라우저에 기억한다(붙박이장 플래너와 같은 항목 중 부엌에 해당하는 것)
 type PostCtl =
@@ -3489,26 +3502,26 @@ function renderPost() {
       const inp = el('input') as HTMLInputElement, out = el('input', 'val') as HTMLInputElement;
       Object.assign(inp, { type: 'range', min: String(c.min), max: String(c.max), step: String(c.step), value: String(post[c.key]), disabled: !on });
       out.type = 'number'; out.disabled = !on; out.value = stepFmt(inp, post[c.key] as number);
-      inp.oninput = () => { stage.setPost({ [c.key]: +inp.value }); out.value = stepFmt(inp, +inp.value); };
-      bindNum(inp, out, (v) => stage.setPost({ [c.key]: v }));
+      inp.oninput = () => { userPost.add(c.key); stage.setPost({ [c.key]: +inp.value }); out.value = stepFmt(inp, +inp.value); };
+      bindNum(inp, out, (v) => { userPost.add(c.key); stage.setPost({ [c.key]: v }); });
       row.append(inp, out);
     } else if (c.kind === 'check') {
       const inp = el('input') as HTMLInputElement;
       Object.assign(inp, { type: 'checkbox', checked: !!post[c.key], disabled: !on });
-      inp.onchange = () => stage.setPost({ [c.key]: inp.checked });
+      inp.onchange = () => { userPost.add(c.key); stage.setPost({ [c.key]: inp.checked }); };
       row.append(inp);
     } else {
       const sel = el('select') as HTMLSelectElement;
       c.options.forEach(([v, t]) => sel.append(new Option(t, v, false, post[c.key] === v)));
       sel.disabled = !on;
-      sel.onchange = () => stage.setPost({ [c.key]: sel.value });
+      sel.onchange = () => { userPost.add(c.key); stage.setPost({ [c.key]: sel.value }); };
       row.append(sel);
     }
     postPanel.append(row);
   }
   postPanel.append(el('p', 'note', '실사(경로 추적)·굽기·서펠 화면에는 쓰이지 않는다. 노출 배율은 조명 패널의 노출에 곱한다'));
   const reset = el('button', 'reset', '기본값으로');
-  reset.addEventListener('click', () => { stage.setPost({ ...POST_DEFAULTS }); renderPost(); });
+  reset.addEventListener('click', () => { HEAVY_POST.forEach((k) => userPost.add(k)); stage.setPost({ ...POST_DEFAULTS }); renderPost(); });
   postPanel.append(reset);
 }
 $('#t-look').addEventListener('click', () => togglePop(lookPop));
@@ -3668,7 +3681,20 @@ const renderPerf = () => {
   $('#perf-note').textContent = `${perfCfg.gpu ? `그래픽 ${perfCfg.gpu} · ` : ''}단계를 고르면 후처리 값도 그 단계 값으로 바뀝니다`;
 };
 // 단계 적용 — post: 후처리 값까지(단계를 고를 때). 시작할 때는 후처리를 건드리지 않는다(사용자가 고친 후처리 값이 이미 저장돼 있다)
-const applyPerf = (q: Quality, post: boolean) => { stage.setQuality(q, post); renderPerf(); if (post && !postPanel.hidden) renderPost(); };
+const applyPerf = (q: Quality, post: boolean) => { if (post) userPost.clear(); stage.setQuality(q, post); renderPerf(); syncWinMode(); if (post && !postPanel.hidden) renderPost(); };
+/** 후처리 메뉴에서 사용자가 직접 바꾼 값 — 자동 단계가 다시 끄지 않는다(단계를 새로 고르면 비운다) */
+const userPost = new Set<string>();
+/** 자동 단계 맞추기 — 단계가 끄는 무거운 효과(간접광 · 노이즈 제거 · 빛 번짐 · 화면 반사 · 바닥 · 상판 반사)가 켜져 있으면 끈다.
+ *  노트북 실측 2026-12-03: 자동으로 「저사양」까지 내려갔는데 그 넷이 켜진 채 남아 GPU 가 한 장 41 ~ 49ms(perf.ts tierCaps).
+ *  다시 켜진 경로는 못 찾아 시작할 때와 돌리는 중 둘 다 맞추고, 맞춘 때는 개발 기록(perf-fix)에 남긴다 */
+function capTier(why: string, skip: readonly string[]) {
+  if (perfPick() !== 'auto') return;
+  const c = tierCaps(QUALITY_TIERS[stage.quality].post as Record<string, unknown>, stage.raster.post as unknown as Record<string, unknown>, [...userPost, ...skip]);
+  if (!Object.keys(c).length) return;
+  console.info('[성능] 단계에 맞게 효과 끔', why, stage.quality, c);
+  devlog('perf-fix', { why, quality: stage.quality, fixed: c, acts: recentActs() });
+  stage.setPost(c);
+}
 /** 처음 단계 — 기본 설정(고품질)으로 시작한다(perf.ts firstQuality). 3D 가속이 없거나 휴대폰 칩일 때만 저사양 */
 async function detectQuality(): Promise<Quality> {
   if (stage.raster.kind !== 'webgpu') { perfCfg.gpu = 'WebGL'; return firstQuality('', false); }
@@ -3688,7 +3714,7 @@ async function detectQuality(): Promise<Quality> {
   const PERF_V = 3, old = p === 'auto' && perfCfg.v !== PERF_V ? perfCfg.auto : undefined;
   if (p === 'auto' && perfCfg.v !== PERF_V) { delete perfCfg.auto; perfCfg.v = PERF_V; savePerf(); }
   if (p !== 'auto') applyPerf(p, false);
-  else if (perfCfg.auto) applyPerf(perfCfg.auto, false);
+  else if (perfCfg.auto) { applyPerf(perfCfg.auto, false); capTier('start', []); }
   // 처음 — 고른 단계가 고품질(기본값)이 아니면 후처리 값까지 그 단계로
   else void detectQuality().then((q) => { perfCfg.auto = q; savePerf(); applyPerf(q, q !== 'high' || (!!old && old !== q)); });
 }
@@ -3703,6 +3729,8 @@ $('#t-perf').addEventListener('click', () => { renderPerf(); togglePop(perfPop);
 const perfToast = $('#perf-toast');
 let toastTimer = 0;
 setInterval(() => {
+  // 실시간 고품질(④)은 화면 반사를 켜는 모드라 돌리는 중에는 화면 반사를 보지 않는다
+  if (perfPick() === 'auto' && stage.mode === 'raster' && !document.hidden) capTier('run', ['ssr']);
   if (perfPick() !== 'auto' || stage.mode !== 'raster' || document.hidden || stage.quality === 'low') return;
   const s = stage.frameStats();
   // 낮추는 때 — 한 장 45ms(22프레임)를 넘거나, 해상도를 최저(가로세로 0.5 배)까지 낮췄는데도 평균 21ms(48프레임 아래)면. 60프레임 목표: 해상도 먼저, 그다음 효과
@@ -3733,6 +3761,13 @@ function setDim(two: boolean) {
   b.querySelector('b')!.textContent = two ? '2D' : '3D';
   b.dataset.tip = two ? '3D 로 크게 보기 (평면도는 작은 창으로)' : '2D 평면도로 크게 보기 (3D 는 작은 창으로)';
   vc.dim2 = two; saveView();
+  // 3D 로 나가면 도면 편집은 취소하고 닫는다 — 편집 화면이 작은 평면도 창에 남아 복잡해졌다(사용자 2026-12-03 「2D에서 3D로 빠져나가면 편집모드가 취소되고 나와야해」).
+  //   부엌에 적용하지 않은 편집은 버린다(적용은 「부엌에 적용」 · 「편집 닫기」)
+  if (!two && houseEdit.open) {
+    const lost = houseEdit.unsaved;
+    void houseEdit.close(false);
+    if (lost) { say('3D 로 나가면서 도면 편집을 취소했습니다 — 적용하지 않은 편집은 버렸습니다'); setTimeout(() => say(null), 5000); }
+  }
   stage.invalidate(true);
 }
 $('#t-dim').addEventListener('click', () => setDim(!$('#viewport').classList.contains('v2d')));
@@ -3778,6 +3813,9 @@ $('#pz-edit').addEventListener('click', () => {
   const b = $('#pz-ovl');
   b.classList.toggle('on', plan.showOverlay);
   b.addEventListener('click', () => { plan.showOverlay = !plan.showOverlay; vo.overlay = plan.showOverlay; saveView(); b.classList.toggle('on', plan.showOverlay); plan.render(d, current); });
+  // 도면만 — 원본 도면 그림만(기억하지 않는다: 다음에 열면 평면도)
+  const bo = $('#pz-only');
+  bo.addEventListener('click', () => { plan.onlyDrawing = !plan.onlyDrawing; bo.classList.toggle('on', plan.onlyDrawing); plan.render(d, current); });
 }
 // 설비 층(평면도) — 머리 「설비」 단추 · 종류 칩(보기 설정에 기억). 인입점 · 콘센트를 끌면 그 자리에 고정(설계에 저장, 되돌리기 · 파일에 들어감)
 {

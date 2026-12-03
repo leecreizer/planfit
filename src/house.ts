@@ -8,7 +8,7 @@ export type RoomKind = 'living' | 'bed' | 'bath' | 'kitchen' | 'utility' | 'dres
  *  사용자 2026-11-16 「벽이 교차되어 뚫고 나가면 안되고 교차되는곳은 벽을 합쳐서 처리해줘」 */
 export interface HouseWall { id: string; a: P2; b: P2; t: number; ea?: number; eb?: number; /** 난간 — 테라스 · 발코니 바깥 끝의 강화유리 · 추락 방지 난간(도면의 가는 두 줄). 공간은 막고 3D 는 낮은 유리 난간 */ rail?: boolean }
 /** 개구부 — at = 벽 a 끝에서 개구부 시작까지(mm). 문은 hinge(0 = at 쪽 끝 · 1 = at + w 쪽 끝)와 열리는 쪽 side(+1 = 벽에 수직인 좌표가 커지는 쪽 — 가로벽이면 z+, 세로벽이면 x+) */
-export interface HouseOpening { id: string; wall: string; at: number; w: number; kind: 'door' | 'window' | 'open'; h?: number; sill?: number; hinge?: 0 | 1; side?: 1 | -1 }
+export interface HouseOpening { id: string; wall: string; at: number; w: number; /** slide = 미닫이문(도면 읽기 house.ts 와 같은 뜻 — 지나다니는 유리 미닫이) */ kind: 'door' | 'window' | 'open' | 'slide'; h?: number; sill?: number; hinge?: 0 | 1; side?: 1 | -1 }
 /** 방 — 중심선 다각형. blocked = 막힌 공간(도면의 X 표시처럼 천장까지 채운 덩어리 — 덕트 · 기둥 자리 등, 사용자 2026-11-16 「공간에 막힘을 선택하면 도면에 X된거처럼 공간을 막아줘」) */
 export interface HouseRoom { id: string; name: string; kind: RoomKind; poly: P2[]; blocked?: boolean }
 /** 도면에 그려진 부엌 — 상판 다각형들 · 싱크 · 쿡탑 기호 중심 · 냉장고 · 키큰장 자리 다각형 */
@@ -88,6 +88,43 @@ export function checkHouse(h: HouseInfo): string[] {
       const q = r.poly[(i + 1) % r.poly.length];
       if (Math.abs(p[0] - q[0]) > 0.5 && Math.abs(p[1] - q[1]) > 0.5) out.push(`방 ${r.id} 의 ${i}번 변이 사선`);
     });
+  }
+  return out;
+}
+
+/** 테라스 — 난간(rail 벽)이 둘레에 붙은 발코니. 지붕 없는 바깥 공간(천장 · 지붕판 없음 · 회색 타일 바닥 · 천장 조명 없음).
+ *  houseScene(천장 · 바닥)과 houseLights(조명)가 같이 쓴다 — 사용자 2026-12-03 「테라스에 배치된 조명들은 없애」 */
+export function terraceIds(h: HouseInfo): Set<string> {
+  const rails = h.walls.filter((w) => w.rail);
+  const segDist = (p: P2, a: P2, b: P2) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / L2)); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t); };
+  return new Set(h.rooms.filter((r) => !r.blocked && r.kind === 'balcony' && rails.some((w) => { const m: P2 = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2]; return r.poly.some((p, i) => segDist(m, p, r.poly[(i + 1) % r.poly.length]) <= w.t / 2 + 150); })).map((r) => r.id));
+}
+
+/** 지붕 없는 테라스 — 테라스(terraceIds) 중 바깥 둘레(건물 안쪽 방과 맞닿지 않은 둘레)의 절반 이상이 난간인 것. 나머지는 바깥이 벽으로 둘러싸인
+ *  테라스라 천장을 덮는다(사용자 2026-12-03 「테라스 벽으로 되어있는 곳은 천장이 있어야해」 — u17 오른쪽 큰 테라스: 바깥 둘레 벽 57% · 난간 43%,
+ *  아래쪽 · 왼쪽 위 테라스는 난간 87 ~ 100%). 둘레를 100mm 마다 찍어 바깥 600mm 에 다른 방이 있으면 건물 안쪽 둘레라 뺀다 */
+export function openAirIds(h: HouseInfo): Set<string> {
+  const ter = terraceIds(h), rooms = h.rooms.filter((r) => !r.blocked);
+  const rails = h.walls.filter((w) => w.rail);
+  const segDist = (p: P2, a: P2, b: P2) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / L2)); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t); };
+  const inP = (poly: P2[], x: number, z: number) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, zi] = poly[i], [xj, zj] = poly[j]; if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) c = !c; } return c; };
+  const out = new Set<string>();
+  for (const r of rooms) {
+    if (!ter.has(r.id)) continue;
+    let rail = 0, tot = 0;
+    for (let i = 0; i < r.poly.length; i++) {
+      const a = r.poly[i], b = r.poly[(i + 1) % r.poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L < 1) continue;
+      const nx = -(b[1] - a[1]) / L, nz = (b[0] - a[0]) / L, n = Math.max(1, Math.round(L / 100));
+      for (let k = 0; k < n; k++) {
+        const p: P2 = [a[0] + (b[0] - a[0]) * (k + 0.5) / n, a[1] + (b[1] - a[1]) * (k + 0.5) / n];
+        const o1: P2 = [p[0] + nx * 600, p[1] + nz * 600], o = inP(r.poly, o1[0], o1[1]) ? [p[0] - nx * 600, p[1] - nz * 600] as P2 : o1;
+        if (rooms.some((q) => inP(q.poly, o[0], o[1]))) continue;
+        tot += L / n;
+        if (rails.some((w) => segDist(p, w.a, w.b) <= w.t / 2 + 150)) rail += L / n;
+      }
+    }
+    if (tot > 0 && rail / tot >= 0.5) out.add(r.id);
   }
   return out;
 }

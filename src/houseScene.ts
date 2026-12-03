@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { buildHouse3D } from '@floorplan/house3d';
 import { cellOutline, inside, largestRect } from './houseKitchen';
 import { roomCeiling } from './houseCeil';
-import type { HouseInfo, P2 } from './house';
+import { openAirIds, terraceIds, type HouseInfo, type P2 } from './house';
 
 /** 문 자리 바닥 — 문을 밀어서 여는 쪽 방(문짝이 넘어가는 방의 반대편)이 문 자리(문 폭 × 벽 두께)를 다 갖는다. 방 다각형은 벽 중심선이라 문 자리 바닥이 벽 한가운데에서
  *  두 방(마루 · 타일)으로 갈렸다(사용자 2026-11-20 「공간이 구분될때 벽가운데로 잘리는데 도어 열림방향을 보고 벽을 포함해서 만들어」).
@@ -73,9 +73,8 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   const rooms = h.rooms.filter((r) => !r.blocked);
   // 테라스 — 난간(rail 벽)이 둘레에 붙은 방. 지붕 없는 바깥 공간이라 천장 · 그림자 지붕판을 덮지 않고 바닥은 회색 타일
   //   사용자 2026-12-01 「테라스 공간도 만들어」 · 「낮은 유리벽으로 1500mm높이로」 · 「바닥 타일 재질도 회색 타일로 바꾸고」
-  const rails = h.walls.filter((w) => (w as { rail?: boolean }).rail);
-  const segDist = (p: [number, number], a: P2, b: P2) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / L2)); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t); };
-  const openAir = new Set(rooms.filter((r) => r.kind === 'balcony' && rails.some((w) => { const m: [number, number] = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2]; return r.poly.some((p, i) => segDist(m, p, r.poly[(i + 1) % r.poly.length]) <= w.t / 2 + 150); })).map((r) => r.id));
+  // 테라스(난간 달린 발코니)는 회색 타일 바닥 · 그중 바깥이 난간인 것(openAir)만 천장 없음 — 바깥이 벽인 테라스는 천장을 덮는다
+  const terraces = terraceIds(h as HouseInfo), openAir = openAirIds(h as HouseInfo);
   g.userData.openAir = [...openAir];
   const roomById = new Map(rooms.map((r) => [r.id, r]));
   // 주방이 든 방(엔진 방 가운데가 든 방) — 가장 촘촘하게 굽는다
@@ -146,7 +145,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   const floorOf = (rid: string): { mat: THREE.MeshStandardMaterial; size: number[] } | null => {
     const r = roomById.get(rid);
     if (!r) return null;
-    const tile = TILE_FLOOR.has(r.kind) || openAir.has(rid) || TILE_NAME.test(r.name ?? ''), sf = openAir.has(rid) ? surf?.terraceFloor ?? surf?.tileFloor : tile ? surf?.tileFloor : surf?.floor;
+    const tile = TILE_FLOOR.has(r.kind) || terraces.has(rid) || TILE_NAME.test(r.name ?? ''), sf = terraces.has(rid) ? surf?.terraceFloor ?? surf?.tileFloor : tile ? surf?.tileFloor : surf?.floor;
     return sf ? { mat: texMat(sf, tile ? 0.35 : 0.55), size: sf.size } : null;
   };
   /** 방 벽 — 욕실은 벽 타일, 나머지는 고른 벽지(주방이 든 방 = 부엌 · 거실 = 거실 · 나머지 = 벽 너머 공간 고르기) 또는 흰 페인트 */
