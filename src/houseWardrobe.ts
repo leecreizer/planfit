@@ -11,6 +11,7 @@ import { inside } from './houseKitchen';
 import { shareTree } from './dispose';
 import type { HouseInfo, HouseRoom, HouseWall, P2 } from './house';
 import type { Design, WardLayout } from './plan';
+import { buildDress, dressLayout, SYS_DEPTH, CORNER_ARM } from './houseDress';
 
 const S = 0.001;
 /** 장 자리 깊이(mm) — 몸통 600 + 도어 · 써라운딩 */
@@ -37,7 +38,8 @@ const cut = (ivs: Iv[], lo: number, hi: number): Iv[] => ivs.flatMap(([a, b]) =>
 export interface WardSpot { room: HouseRoom; p0: P2; x: P2; n: P2; w: number; /** 장이 붙은 벽(도면 벽 id) — 화면에서 그 벽을 숨기면 장도 같이 */ walls: string[];
   /** 자리 이름(방 다각형의 몇 번째 변 · 변 위 시작 mm) — 사용자가 고른 자리를 저장할 때(Design.houseWard[방].spot) */ key: string;
   /** 자리 양 끝(벽 안쪽 면 위 · 집 mm) — 「놓을 자리」 평면 그림 */ ends: [P2, P2];
-  /** 자리 왼쪽 · 오른쪽 끝(장 앞에서 볼 때)이 벽 모서리인가 — 아니면(문 자리 · 트인 곳에서 끊김) 그쪽 옆면이 드러나 EP */ wallL: boolean; wallR: boolean }
+  /** 자리 왼쪽 · 오른쪽 끝(장 앞에서 볼 때)이 벽 모서리인가 — 아니면(문 자리 · 트인 곳에서 끊김) 그쪽 옆면이 드러나 EP */ wallL: boolean; wallR: boolean;
+  /** 그 방에 닿은 문 앞 여닫는 · 드나드는 자리(집 mm 축 네모 x0 z0 x1 z1) — 드레스룸 아일랜드가 피한다 */ doors?: [number, number, number, number][] }
 
 /** 그 방에 장을 놓을 수 있는 자리 전부(넓은 순) — 「놓을 자리」에서 고른다(사용자 2026-11-26 「수납장 배치 위치 정하는 내용이없다」) */
 export function wardrobeSpotsOf(d: Design, room: HouseRoom): WardSpot[] {
@@ -127,7 +129,7 @@ export function wardrobeSpotsOf(d: Design, room: HouseRoom): WardSpot[] {
       const x: P2 = [n[1], -n[0]], fwd = x[0] * u[0] + x[1] * u[1] > 0, s0 = fwd ? lo : hi;
       const eA = endIn(a), eB = endIn(b), loWall = eA > 0 && Math.abs(lo - eA) < 2, hiWall = eB > 0 && Math.abs(hi - (L - eB)) < 2;
       const pt = (sv: number): P2 => [a[0] + u[0] * sv + n[0] * face, a[1] + u[1] * sv + n[1] * face];
-      all.push({ room, p0: pt(s0), x, n, w, walls: onEdge.map((o) => o.w.id), wallL: fwd ? loWall : hiWall, wallR: fwd ? hiWall : loWall, key: `${i}:${Math.round(lo)}`, ends: [pt(lo), pt(hi)] });
+      all.push({ room, p0: pt(s0), x, n, w, walls: onEdge.map((o) => o.w.id), wallL: fwd ? loWall : hiWall, wallR: fwd ? hiWall : loWall, key: `${i}:${Math.round(lo)}`, ends: [pt(lo), pt(hi)], doors: doorRects });
     }
   }
   return all.sort((p, q) => q.w - p.w);
@@ -174,6 +176,16 @@ export function wardSpots(d: Design): WardSpot[] {
   if (!d.house || !d.houseAt) return [];
   const h = d.house as HouseInfo;
   return h.rooms.filter((r) => !r.blocked && (r.kind === 'bed' || r.kind === 'dress')).map((r) => wardrobeSpot(d, r)).filter((x): x is WardSpot => !!x);
+}
+/** 장이 차지하는 바닥 자리(집 mm 네 점) — 침실 붙박이장은 자리 전부 · 깊이 650, 드레스룸은 시스템장 줄마다 · 깊이 556(천장 조명 · 에어컨이 피한다) */
+export function wardFootprints(d: Design): P2[][] {
+  const quad = (p0: P2, x: P2, n: P2, w: number, D: number): P2[] => {
+    const p1: P2 = [p0[0] + x[0] * w, p0[1] + x[1] * w];
+    return [p0, p1, [p1[0] + n[0] * D, p1[1] + n[1] * D], [p0[0] + n[0] * D, p0[1] + n[1] * D]];
+  };
+  return wardSpots(d).flatMap((sp) => sp.room.kind === 'dress'
+    ? (({ runs, corners, islands }) => [...runs.map((r) => quad(r.p0, r.x, r.n, r.w, SYS_DEPTH)), ...corners.map((c) => quad(c.c, c.u, c.v, CORNER_ARM[c.k], CORNER_ARM[c.k])), ...islands.map((q) => q.quad)])(dressLayout(wardrobeSpotsOf(d, sp.room)))
+    : [quad(sp.p0, sp.x, sp.n, sp.w, DEPTH)]);
 }
 /** 방 이름표 — 가장 넓은 침실은 「안방」(이름이 따로 없을 때), 같은 이름이 여럿이면 넓은 순으로 번호(침실 2 · 침실 3) */
 export function roomLabel(d: Design, room: HouseRoom): string {
@@ -234,6 +246,16 @@ export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | n
   const at = d.houseAt;
   const g = new THREE.Group(); g.name = 'house-wardrobes';
   for (const sp of sps) {
+    if (sp.room.kind === 'dress') {
+      // 드레스룸 — 붙박이장 대신 시스템장(사용자 2026-12-04 「드레스룸은 붙박이장 말고 시스템장이 배치되어야해」) · houseDress
+      const lay = dressLayout(wardrobeSpotsOf(d, sp.room));
+      if (!lay.runs.length && !lay.corners.length) continue;
+      const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.sysCloset = true;
+      w.userData.houseWall = [...new Set([...lay.runs.flatMap((r) => r.walls), ...lay.corners.flatMap((c) => c.walls)])]; w.userData.label = `${roomLabel(d, sp.room)} 시스템장`;
+      g.add(w);
+      buildDress(w, lay, at, () => { if (g.parent) onReady?.(); });
+      continue;
+    }
     const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.houseWall = sp.walls; w.userData.label = `${roomLabel(d, sp.room)} 붙박이장`;
     w.rotation.y = Math.atan2(sp.n[0], sp.n[1]);
     g.add(w);

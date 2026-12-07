@@ -3,11 +3,14 @@
 // 네모 안으로 튀어나온 칸 → 돌출(bump), 벽 없이 트인 곳 → 트인 쪽(openWall · 거실) 또는 트임(open), 도면 부엌 기호 → 배치 손잡이.
 // 사용자 2026-11-16 「초기 셋팅은 도면에 맞춰서 배치 구성해줘」 · 설계 문서 6.3 · 6.4
 import type { HouseRoom, HouseInfo, HouseWall, KitchenMarks, P2 } from './house';
-import { newId, nextWall, prevWall, viewWalls, wallLength, type Design, type MepCfg, type MepPin, type Opening, type WallId, OUTDOOR_UNIT } from './plan';
-import { BASE_D } from './autoplan';
+import { cabSpan, newId, nextWall, prevWall, viewWalls, wallLength, type Design, type MepCfg, type MepPin, type Opening, type WallId, OUTDOOR_UNIT } from './plan';
+import { BASE_D, tallAway } from './autoplan';
+import { isExterior } from '@floorplan/houseEdit';
 
 const TOL = 60;
 const MARK_TOL = 300;
+/** 잇지 않은 벽 끝에서 도면 상판이 이만큼(장 하나) 넘게 못 미치면 줄을 도면대로 끝낸다 — 덜 못 미친 것은 도면을 얕고 짧게 그린 것 */
+const RUN_GAP = 600;
 type Rect = { x0: number; z0: number; x1: number; z1: number };
 type Iv = [number, number];
 
@@ -151,6 +154,66 @@ export function cellOutline(cells: Set<string>, gx: number[], gz: number[]): P2[
   let cur = start.split(',').map(Number) as [number, number];
   for (let n = 0; n < 10000; n++) { loop.push(cur); const nx = edges.get(key(cur)); if (!nx) break; edges.delete(key(cur)); cur = nx; if (key(cur) === start) break; }
   return loop.filter((p, i) => { const a = loop[(i - 1 + loop.length) % loop.length], b = loop[(i + 1) % loop.length]; return !((a[0] === p[0] && p[0] === b[0]) || (a[1] === p[1] && p[1] === b[1])); }).map(([i, j]) => [gx[i], gz[j]] as P2);
+}
+
+/** 주방 구석의 작은 막힌 칸(설비 공간 X 상자 등, 한 변 500 ~ 1,000) — 주방에 넣어 장 자리(코너)로 쓴다. 그 칸 둘레 안쪽 벽 · 칸 방을 뺀다.
+ *  사용자 2026-12-04 「왜 코너 부분은 안만들고 기둥으로 하는거야? 거기는 짧은쪽이 코너장을 포함하게해」 — nine1 오른쪽 위 700 × 710 설비 칸이 돌출(기둥)이 되어
+ *  위 줄 · 오른쪽 줄이 구석에서 끊겼다. 이름 있는 방 · 문이 난 칸(벽장 등)은 그대로. corners — 넣은 구석(엔진 벽 A → B = nextWall(A)) */
+export function absorbCornerNotches(h: HouseInfo, krId: string): { house: HouseInfo; corners: [WallId, WallId][] } {
+  const kr = h.rooms.find((r) => r.id === krId);
+  if (!kr) return { house: h, corners: [] };
+  const gx = [...new Set(kr.poly.map((p) => p[0]))].sort((a, b) => a - b), gz = [...new Set(kr.poly.map((p) => p[1]))].sort((a, b) => a - b);
+  const nx = gx.length - 1, nz = gz.length - 1;
+  if (nx < 2 || nz < 2 || nx * nz > 2500) return { house: h, corners: [] };
+  const cells = new Set<string>();
+  for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) if (inside(kr.poly, (gx[i] + gx[i + 1]) / 2, (gz[j] + gz[j + 1]) / 2)) cells.add(`${i},${j}`);
+  // 구석 칸 → 엔진 벽 쌍: 왼쪽 위 3→0 · 오른쪽 위 0→1 · 오른쪽 아래 1→2 · 왼쪽 아래 2→3
+  const CORNERS: { i: number; j: number; ab: [WallId, WallId]; right: boolean; top: boolean }[] = [
+    { i: 0, j: 0, ab: [3, 0], right: false, top: true }, { i: nx - 1, j: 0, ab: [0, 1], right: true, top: true },
+    { i: nx - 1, j: nz - 1, ab: [1, 2], right: true, top: false }, { i: 0, j: nz - 1, ab: [2, 3], right: false, top: false },
+  ];
+  const drop = new Set<string>(), dropRooms = new Set<string>(), corners: [WallId, WallId][] = [];
+  for (const c of CORNERS) {
+    if (cells.has(`${c.i},${c.j}`)) continue;
+    // 구석에서 이어진 바깥 칸들 — 네모여야 한다
+    const notch = new Set<string>([`${c.i},${c.j}`]), todo = [[c.i, c.j]];
+    while (todo.length) {
+      const [i, j] = todo.pop()!;
+      for (const [a, b] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) if (a >= 0 && b >= 0 && a < nx && b < nz && !cells.has(`${a},${b}`) && !notch.has(`${a},${b}`)) { notch.add(`${a},${b}`); todo.push([a, b]); }
+    }
+    const ij = [...notch].map((k) => k.split(',').map(Number));
+    const i0 = Math.min(...ij.map((p) => p[0])), i1 = Math.max(...ij.map((p) => p[0])), j0 = Math.min(...ij.map((p) => p[1])), j1 = Math.max(...ij.map((p) => p[1]));
+    if (notch.size !== (i1 - i0 + 1) * (j1 - j0 + 1)) continue;
+    const x0 = gx[i0], x1 = gx[i1 + 1], z0 = gz[j0], z1 = gz[j1 + 1];
+    if (Math.min(x1 - x0, z1 - z0) < 500 || Math.max(x1 - x0, z1 - z0) > 1000) continue;
+    // 칸 안 방 — 막힌 칸 · 이름 없는 칸만(욕실 · 벽장 등 이름 있는 방이면 그대로)
+    const inRooms = h.rooms.filter((r) => r.id !== krId && inside([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], ...(r.poly.reduce((s, p) => [s[0] + p[0] / r.poly.length, s[1] + p[1] / r.poly.length], [0, 0]) as [number, number])));
+    if (inRooms.some((r) => !r.blocked && (r.name ?? '').trim() !== '')) continue;
+    // 안쪽 두 변(방 쪽) 위 벽 — 칸 길이 안에 든 것만
+    const xe = c.right ? x0 : x1, ze = c.top ? z1 : z0;
+    const inner = h.walls.filter((w) => {
+      const vert = Math.abs(w.a[0] - w.b[0]) < 1, hor = Math.abs(w.a[1] - w.b[1]) < 1;
+      if (vert && Math.abs(w.a[0] - xe) <= w.t / 2 + 20) return Math.min(w.a[1], w.b[1]) >= z0 - 60 && Math.max(w.a[1], w.b[1]) <= z1 + 60;
+      if (hor && Math.abs(w.a[1] - ze) <= w.t / 2 + 20) return Math.min(w.a[0], w.b[0]) >= x0 - 60 && Math.max(w.a[0], w.b[0]) <= x1 + 60;
+      return false;
+    });
+    if (!inner.length || h.openings.some((o) => o.kind === 'door' && inner.some((w) => w.id === o.wall))) continue;
+    for (const w of inner) drop.add(w.id);
+    for (const r of inRooms) dropRooms.add(r.id);
+    for (const k of notch) cells.add(k);
+    corners.push(c.ab);
+  }
+  if (!corners.length) return { house: h, corners };
+  const poly = cellOutline(cells, gx, gz);
+  return {
+    house: {
+      ...h,
+      walls: h.walls.filter((w) => !drop.has(w.id)),
+      openings: h.openings.filter((o) => !drop.has(o.wall)),
+      rooms: h.rooms.filter((r) => !dropRooms.has(r.id)).map((r) => (r.id === krId ? { ...r, poly } : r)),
+    },
+    corners,
+  };
 }
 
 /** 주방 방에 붙은 팔(복도 등) 떼기 — 도면 읽기는 벽 없이 이어진 복도 · 주방을 한 방으로 준다. 그 테두리 네모를 엔진 방으로 쓰면 팔 옆 방(침실 등)이 통째로 「돌출」이 되고
@@ -434,11 +497,14 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
   const wk = kitchenHouse(h0);
   let h = wk.house;
   const kitchens = h.rooms.filter((r) => r.kind === 'kitchen').sort((a, b) => area(b.poly) - area(a.poly));
-  const kr = kitchens[0];
+  let kr = kitchens[0];
   if (!kr) return { error: '주방(주방 · 식당 · 키친 · DK)을 찾지 못했습니다 — 도면에 주방 이름도 상판 표시도 없습니다' };
+  const notes: string[] = [...wk.notes];
+  // 구석의 작은 막힌 칸(설비 공간)은 주방에 넣어 코너 장 자리로 — 아래 코너장 주인(짧은 줄)과 함께
+  const ab = absorbCornerNotches(h, kr.id);
+  if (ab.corners.length) { h = ab.house; kr = h.rooms.find((r) => r.id === kr.id)!; notes.push(`주방 구석 설비 칸 ${ab.corners.length}곳을 장 자리로 넣었습니다 — 짧은 쪽 장 줄이 코너장을 맡습니다`); }
   // 장 줄 · 싱크 · 쿡탑 · 냉장고는 주방 방 안 기호로만 — 방 밖 상판이 엔진 좌표로 음수가 되어 왼쪽 벽 장 줄로 잡혔다(같은 도면)
   h = { ...h, marks: marksIn(h.marks, kr.poly) };
-  const notes: string[] = [...wk.notes];
   const xs = kr.poly.map((p) => p[0]), zs = kr.poly.map((p) => p[1]);
   const R: Rect = { x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) };
   // 네 변 — 0 위(z0) · 1 오른쪽(x1) · 2 아래(z1) · 3 왼쪽(x0). 엔진 벽 번호와 같다
@@ -527,7 +593,8 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
     const q = side(s), iv = openingIv(w, o.at, o.w);
     if (iv[1] <= q.lo + 1 || iv[0] >= q.hi - 1) continue;
     const [t0, t1] = ivToT(s, [Math.max(q.lo, iv[0]), Math.min(q.hi, iv[1])]);
-    if (o.kind === 'window') openings.push({ id: newId('o'), kind: 'window', wall: s, t: Math.round(t0), w: Math.round(t1 - t0), h: o.h ?? 1200, sill: o.sill ?? 1000 });
+    // 실내 벽 창(발코니 · 다용도실 쪽)은 장 따라 높이가 바뀐다(flex) — 장이 앞에 놓이면 낮은 창, 아니면 바닥부터 드나드는 창(kitchenWindows, 사용자 2026-12-04)
+    if (o.kind === 'window') openings.push({ id: newId('o'), kind: 'window', wall: s, t: Math.round(t0), w: Math.round(t1 - t0), h: o.h ?? 1200, sill: o.sill ?? 1000, hid: o.id, ...(isExterior(h as unknown as Parameters<typeof isExterior>[0], w as unknown as Parameters<typeof isExterior>[1]) ? {} : { flex: true }) });
     else openings.push({ id: newId('o'), kind: 'open', wall: s, t: Math.round(t0), w: Math.round(t1 - t0), h: o.h ?? 2100, sill: 0 });
   }
 
@@ -916,14 +983,42 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
   design.layout = 'walls'; design.walls = walls;
   // 줄 길이 — 구석이 이어진 쪽에서 잰다(makeRuns 의 runLen 규칙)
   const set = new Set(walls), runLen: NonNullable<Design['runLen']> = {};
+  // 키큰장 줄 먼저 — 도면 상자 구간만. 옆 줄과 구석이 이어져도 구석부터 채우지 않는다(n12: 오른쪽 아래 키큰장이 위 구석까지 차 위 상판이 짧아짐).
+  //   옆 줄이 그 구석에서 이어졌는지(tallAway)가 이 길이에 달려 있어 다른 줄보다 먼저 정한다
+  if (tallWall != null && set.has(tallWall)) {
+    const [t0, t1] = runIv.get(tallWall)!, L = wallLength(room, tallWall);
+    const cfg = t0 < TOL ? { len: t1, from: 'start' as const } : { len: L - t0, from: 'end' as const };
+    if (cfg.len < L - TOL) runLen[tallWall] = { len: Math.round(cfg.len), from: cfg.from };
+  }
+  // 다른 줄은 벽 길이를 다 쓴다(사용자 2026-11-18 「벽 길이에 맞춰서 장 배치해」 — 도면 상판은 실제 장보다 얕고 짧게 그려진다).
+  //   단 잇지 않은 끝에서 도면 상판이 장 하나(600) 넘게 못 미쳐 끝나면 도면대로 거기서 끝낸다(사용자 2026-12-04 「도면에는 끝까지 부엌장을 배치하는게 아니잖아」 —
+  //   위 벽 상판이 창 너머부터 그려졌는데 벽 끝까지 깔아 창 앞을 막았다). 벽 끝 돌출(설비 공간 등)은 빼고 잰다
+  const tl = design.tallOnly ?? [];
+  // 줄에 바로 이어 그려진 것(300 안)도 줄 — 꺾인 구석 상판을 옆 벽 조각이 맡은 것(p4 · p7), 줄 끝 냉장고 · X 상자(t1 · t4).
+  //   벽 면에서 1,000 안에 선 상판 · 냉장고 · 주방 안 X 상자만. 떨어져 선 것(nine1 왼쪽 키큰장 — 위 상판과 842 떨어짐)은 잇지 않는다
+  const nearR = [...m.counter.map(rectE), ...(m.fridge?.length ? [rectE(m.fridge)] : []),
+    ...(h.shafts ?? []).map(rectE).filter((r) => { const cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2; return cx > 0 && cx < W && cz > 0 && cz < D; })];
+  const drawnIv = (s: WallId): Iv => {
+    let [a, b] = runIv.get(s)!;
+    const ivs = nearR.filter((r) => (s === 0 ? r.z0 : s === 1 ? W - r.x1 : s === 2 ? D - r.z1 : r.x0) <= 1000)
+      .map((r): Iv => { const p = s % 2 === 0 ? [tOn(s, [r.x0, 0]), tOn(s, [r.x1, 0])] : [tOn(s, [0, r.z0]), tOn(s, [0, r.z1])]; return [Math.min(...p), Math.max(...p)]; });
+    for (let grew = true; grew;) { grew = false; for (const [p, q] of ivs) if (q >= a - 300 && p <= b + 300 && (p < a || q > b)) { a = Math.min(a, p); b = Math.max(b, q); grew = true; } }
+    return [a, b];
+  };
   for (const s of walls) {
-    const [t0, t1] = runIv.get(s)!, L = wallLength(room, s), cS = set.has(prevWall(s)), cE = set.has(nextWall(s));
-    // 키큰장 줄이 아니면 도면 상판 길이로 줄을 자르지 않는다 — 실제 벽 길이(cabSpan = 도면 벽 구간)를 다 쓴다
-    //   (사용자 2026-11-18 「벽 길이에 맞춰서 장 배치해」 — 도면 상판은 실제 장보다 얕고 짧게 그려진다)
-    if (s !== tallWall) continue;
-    // 키큰장 줄은 도면 상자 구간만 — 옆 줄과 구석이 이어져도 구석부터 채우지 않는다(n12: 오른쪽 아래 키큰장이 위 구석까지 차 위 상판이 짧아짐)
-    const cfg = s === tallWall ? (t0 < TOL ? { len: t1, from: 'start' as const } : { len: L - t0, from: 'end' as const }) : cS ? { len: t1 } : cE ? { len: L - t0 } : t0 < TOL ? { len: t1, from: 'start' as const } : { len: L - t0, from: 'end' as const };
-    if (cfg.len < L - TOL) runLen[s] = { len: Math.round(cfg.len), ...('from' in cfg ? { from: cfg.from } : {}) };
+    if (s === tallWall) continue;
+    const [t0, t1] = drawnIv(s);
+    const cS = set.has(prevWall(s)) && !tallAway(prevWall(s), s, tl, runLen), cE = set.has(nextWall(s)) && !tallAway(s, nextWall(s), tl, runLen);
+    // 장 놓을 구간(cabSpan — 끝 돌출 · 트임 뺀 도면 벽 구간)에서 잰다. 자동 배치(makeRuns)가 줄 길이를 이 구간 끝에서 잰다
+    const [lo, hi] = cabSpan(design, s);
+    const gS = cS ? 0 : t0 - lo, gE = cE ? 0 : hi - t1;
+    if (Math.max(gS, gE) < RUN_GAP) continue;
+    const cutEnd = gE >= gS;   // 둘 다 못 미치면 더 많이 빈 쪽을 자른다(줄 길이는 한쪽 끝에서만 잰다)
+    const cfg = cutEnd ? { len: t1 - lo, ...(cS ? {} : { from: 'start' as const }) } : { len: hi - t0, ...(cE ? {} : { from: 'end' as const }) };
+    if (cfg.len >= 600 && cfg.len < hi - lo - TOL) {
+      runLen[s] = { ...cfg, len: Math.round(cfg.len) };
+      notes.push(`${['위', '오른쪽', '아래', '왼쪽'][s]} 벽 장 줄은 도면대로 ${cutEnd ? '끝' : '시작'} 쪽 ${Math.round(cutEnd ? gE : gS)}mm 를 비움`);
+    }
   }
   if (Object.keys(runLen).length) design.runLen = runLen;
   /** 아일랜드로 놓은 도면 상판 — 그 위에 그려진 싱크 · 쿡탑은 아일랜드에 둔다(아래 fixOf) */
@@ -995,6 +1090,23 @@ export function kitchenOf(h0: HouseInfo, base: Design, opts: { fromImage?: boole
     };
     if (set.has(pv) && f.c < CORNER_ZONE) flip(pv, f.wall, 'A');
     if (set.has(nx) && L - f.c < CORNER_ZONE) flip(f.wall, nx, 'B');
+  }
+  // 설비 칸을 넣은 구석 — 짧은 쪽 줄이 코너장을 맡는다(사용자 2026-12-04 「거기는 짧은쪽이 코너장을 포함하게해」). 위 싱크 · 쿡탑 규칙보다 앞선다
+  for (const [A, B] of ab.corners) {
+    if (!set.has(A) || !set.has(B)) continue;
+    const lenOf = (s: WallId) => { const [lo, hi] = cabSpan(design, s); return design.runLen?.[s]?.len ?? hi - lo; };
+    const onA0 = A === front ? true : B === front ? false : wallLength(room, A) >= wallLength(room, B), wantA = lenOf(A) <= lenOf(B), key = `${A}-${B}`;
+    const cf = { ...(design.cornerFlip ?? {}) };
+    if (wantA !== onA0) cf[key] = true; else delete cf[key];
+    design.cornerFlip = Object.keys(cf).length ? cf : undefined;
+    // 코너장을 맡은 줄의 도면 싱크 · 쿡탑이 코너장 자리(1,000)에 걸리면 코너장 바로 옆으로 — 안 옮기면 자리가 안 들어가 자동 배치가 도면 줄 길이를 통째로 푼다(autoPlan)
+    const own = wantA ? A : B, LA = wallLength(room, own), CLEAR = 1000 + 350;
+    for (const k of ['sink', 'hob'] as const) {
+      const f: NonNullable<Design['fix']>['hob'] = design.fix?.[k];
+      if (!f || f.island || f.wall !== own) continue;
+      const c: number = wantA ? Math.min(f.c, LA - CLEAR) : Math.max(f.c, CLEAR);
+      if (c !== f.c) { design.fix = { ...design.fix, [k]: { ...f, c } }; notes.push(`${k === 'sink' ? '싱크' : '쿡탑'}를 코너장 옆으로 옮겼습니다(${Math.abs(c - f.c)}mm)`); }
+    }
   }
   // 설비 인입점 — 싱크 자리 = 배수, 급수는 싱크 벽을 따라 300 옆(예전엔 둘 다 싱크 기호 한 점에 겹쳤다). 가스는 쿡탑 기호 한가운데에 고정하지 않는다
   //   — 쿡탑 전용 콘센트와 겹쳐 「가스관 30cm 안」 경고가 났다. 발코니 · 다용도실이 있으면 그 벽(structPins), 없으면 자동(쿡탑 옆)

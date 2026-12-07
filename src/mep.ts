@@ -8,9 +8,9 @@ import { applianceOf, hoodKindOf } from './catalog';
 import { upperBottomOf, type Candidate, type Item } from './autoplan';
 import {
   CASING, WALL_THICK, viewWalls, nextWall, prevWall, wallFrame, wallLength, wallLine, wallPoint,
-  type AnyWall, type Design, type InletKey, type Opening, type OpeningKind, type Room, type WallId, houseAcAt, houseVentAt, OUTDOOR_UNIT,
+  type AnyWall, type Design, type InletKey, type Opening, type OpeningKind, type Room, type WallId, houseVentAt, OUTDOOR_UNIT,
 } from './plan';
-import { ventBesideLamp } from './houseLights';
+import { acSpotFree, ventBesideLamp } from './houseLights';
 
 export type Sys = 'water' | 'drain' | 'power' | 'gas' | 'vent' | 'heat' | 'data' | 'air' | 'cool';
 export const SYS_LIST: Sys[] = ['water', 'drain', 'power', 'gas', 'vent', 'heat', 'data', 'air', 'cool'];
@@ -869,11 +869,11 @@ export function mepOf(d: Design, c: Candidate): MepInfo {
       const rc: [number, number] = rm.c ?? rm.ac.p;
       // 에어컨이 창문 앞으로 갔으면 환기구는 방 가운데(에어컨 가운데에서 방 안쪽으로 900 이상 떨어지게 민다). 예전 저장본(에어컨이 방 가운데)은 옆으로 900
       // 조명과 겹치면 조명 옆(houseDevices 와 같은 자리 — ventBesideLamp)
-      { const vq = ventBesideLamp(d, houseVentAt(rm), houseAcAt(rm).p), vp: V3 = [vq[0], H, vq[1]]; node('air', 'device', vp, `${rm.name} 환기 급기구(천장)`); run('air', undefined, ductLine(vp, IN.erv.p, ductTop), `${rm.name} 환기 급기`); }
+      { const vq = ventBesideLamp(d, houseVentAt(rm), acSpotFree(d, rm).p), vp: V3 = [vq[0], H, vq[1]]; node('air', 'device', vp, `${rm.name} 환기 급기구(천장)`); run('air', undefined, ductLine(vp, IN.erv.p, ductTop), `${rm.name} 환기 급기`); }
       // 천장형 시스템 에어컨 — 창문 앞 천장(houseMep.rooms[].acC, 붙박이장 플래너 룰). 예전 저장본은 방 가운데. 전원은 분전반에서 슬래브로 직접, 냉매 · 배수관은 천장 속으로 바깥벽(가장 긴 빈 바깥벽 구간)까지.
       //   사용자 2026-11-19 「에어컨은 천장에어컨 …」. 실외기 자리는 모른다
       // 배관 끝 = 바깥벽 관통 자리(천장 바로 아래, 눈에 보이게) — 끝에 아무것도 없으면 환기 관이 끊긴 것처럼 보였다(사용자 2026-11-19 「환기시스템 연결이 끊어진것도 있어」)
-      const acq = houseAcAt(rm).p, acP: V3 = [acq[0], H, acq[1]], ex: V3 = [rm.ac.p[0], H - 100, rm.ac.p[1]];
+      const acq = acSpotFree(d, rm).p, acP: V3 = [acq[0], H, acq[1]], ex: V3 = [rm.ac.p[0], H - 100, rm.ac.p[1]];
       if (!odTop) node('cool', 'device', ex, `${rm.name} 에어컨 배관 벽 관통(실외기 쪽)`, rm.ac.n);
       node('cool', 'device', acP, `${rm.name} 천장형 에어컨`);
       run('power', 'dedicated', via(IN.panel.p, acP, slab), `${rm.name} 에어컨 전원`, MEP_SIZE.conduit.general, `${rm.name} 에어컨`);

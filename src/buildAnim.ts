@@ -124,12 +124,12 @@ export function playBuild3d(stage: BuildStage, host: HTMLElement, o: BuildOpts):
     else walls.push({ m: c, y0: c.position.y, sy: c.scale.y, minY: box.min.y, k: order(c) });
   }
   // 부엌 방 껍데기(부엌 바닥 · 벽 마감 · 걸레받이) — 집 묶음 밖의 것. 바닥이 깔릴 때 같이 나온다
-  for (const c of roomG.children) if (c !== house && c.visible && c.name !== 'roof-shadow' && c.name !== 'house-devices') shell.push({ m: c, k: 0 });
+  for (const c of roomG.children) if (c !== house && c.visible && c.name !== 'roof-shadow' && c.name !== 'house-devices' && c.name !== 'house-bath') shell.push({ m: c, k: 0 });
   for (const list of [walls, floors, opens]) list.sort((a, b) => a.k - b.k);
   // 부엌 — 장(배치 정보가 있는 것) 먼저, 그 밖(식탁 · 의자 · 소품 등)은 뒤에
   const parts = (kit?.children ?? []).filter((c) => c.visible).map((c) => ({ c, y: c.position.y, cab: !!(c.userData as { item?: unknown }).item, k: order(c) }));
   // 집 전체 설비 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)도 가구 · 소품 차례에 놓인다
-  for (const c of roomG.getObjectByName('house-devices')?.children ?? []) if (c.visible) parts.push({ c, y: c.position.y, cab: false, k: order(c) });
+  for (const gn of ['house-devices', 'house-bath']) for (const c of roomG.getObjectByName(gn)?.children ?? []) if (c.visible) parts.push({ c, y: c.position.y, cab: false, k: order(c) });
   parts.sort((a, b) => Number(b.cab) - Number(a.cab) || a.k - b.k);
   const nCab = parts.filter((p) => p.cab).length;
 

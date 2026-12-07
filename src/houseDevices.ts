@@ -7,8 +7,8 @@
 import * as THREE from 'three';
 import { gltfLoader } from './gltf';
 import { shareTree } from './dispose';
-import { houseAcAt, houseVentAt, OUTDOOR_UNIT, type Design } from './plan';
-import { ventBesideLamp } from './houseLights';
+import { houseVentAt, OUTDOOR_UNIT, type Design } from './plan';
+import { acSpotFree, ventBesideLamp } from './houseLights';
 
 const S = 0.001;
 const mat = (color: string, roughness = 0.55, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
@@ -63,7 +63,7 @@ export function houseDevices(d: Design, onModel?: () => void): THREE.Group | nul
   const onWall = (o: THREE.Object3D, p: [number, number], n: [number, number], y: number) => { o.position.set(p[0] * S, y * S, p[1] * S); o.rotation.y = Math.atan2(n[0], n[1]); o.userData.wallAt = [(p[0] - n[0] * 60) * S, (p[1] - n[1] * 60) * S]; g.add(o); };
   for (const rm of hm.rooms) {
     // 천장형 시스템 에어컨 — 창문 앞 천장, 긴 쪽(x)이 창과 나란히 · 바람 나오는 쪽(+z)이 방 안(n)
-    const a = houseAcAt(rm), ac = new THREE.Group(); ac.name = 'ac-ceiling'; ac.userData.label = `${rm.name} 천장형 시스템 에어컨`;
+    const a = acSpotFree(d, rm), ac = new THREE.Group();   // 창문 앞 — 큰 물건(키큰장 · 붙박이장)과 겹치면 비킨 자리 ac.name = 'ac-ceiling'; ac.userData.label = `${rm.name} 천장형 시스템 에어컨`;
     ac.position.set(a.p[0] * S, H * S, a.p[1] * S); ac.rotation.y = Math.atan2(a.n[0], a.n[1]);
     if (acGlb) ac.add(acGlb.clone(true));
     else { ac.add(acStandIn(white, dark)); acs.push(ac); }

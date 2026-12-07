@@ -31,6 +31,8 @@ export class PlanView {
   flowBox?: HTMLElement;
   /** 설비 층(mep.ts) — 머리 「설비」 단추로 켜고, 아래 요약 줄 칩으로 종류별 켜고 끈다. 인입점 · 콘센트는 끌어 옮기고 누르면 메뉴 */
   showMep = false;
+  /** 문 열림 표시(열리는 자리 색 · 호) — 머리 「문 열림」 단추. 끄면 문짝 선만 */
+  showSwing = true;
   mepSys = new Set<Sys>(SYS_LIST);
   mepBox?: HTMLElement;
   /** 고른 인입점(키) · 콘센트(out:id) */
@@ -78,16 +80,52 @@ export class PlanView {
     const w2 = w / k, h2 = h / k, cx = x + w / 2 + ox, cy = y + h / 2 + oy;
     this.svg.setAttribute('viewBox', `${cx - w2 / 2} ${cy - h2 / 2} ${w2} ${h2}`);
     this.pxUnit();
+    this.drawCam();
+  }
+  /** 3D 카메라 — 자리(도면 mm) · 보는 방향(도면 x 축에서 잰 각, 도) · 가로 시야각(도) · 천장 아래인가.
+   *  사용자 2026-12-04 「평면도에 현재 카메라 위치를 표기해 보는 방향도」 */
+  private camAt: { x: number; z: number; yaw: number; fov: number; inside: boolean } | null = null;
+  setCamera(x: number, z: number, yaw: number, fov: number, inside: boolean) { this.camAt = { x, z, yaw, fov, inside }; if (this.follow) this.centerOnCam(); else this.drawCam(); }
+  /** 카메라 따라가기 — 기본은 켬: 카메라 자리가 평면도 가운데에 오게 보기를 옮긴다(배율은 그대로).
+   *  평면도를 끌어 옮기거나 장을 크게 보면(focusBox) 끄고, 「맞춤」 · 빈 곳 두 번 누르기로 다시 켠다.
+   *  사용자 2026-12-04 「평면도 위치도 카메라 위치가 중앙에 오도록 기본 정렬해」 */
+  private follow = true;
+  private centerOnCam() {
+    const c = this.camAt;
+    if (!c || !this.d) { this.drawCam(); return; }
+    const r = this.d.room, rad = this.angle * Math.PI / 180, cx = r.w / 2, cz = r.d / 2;
+    const X = cx + (c.x - cx) * Math.cos(rad) - (c.z - cz) * Math.sin(rad), Y = cz + (c.x - cx) * Math.sin(rad) + (c.z - cz) * Math.cos(rad);
+    const { x, y, w, h } = this.base;
+    this.view.ox = X - (x + w / 2); this.view.oy = Y - (y + h / 2);
+    this.applyView();
+  }
+  /** 카메라 표시(점 + 시야 부채꼴) — 화면 크기가 일정하게(확대해도 점 반지름 7px · 부채꼴 60px 안팎). 맨 위에 그린다 */
+  private drawCam() {
+    const svg = this.root, c = this.camAt;
+    if (!svg || !c) return;
+    let g = svg.querySelector(':scope > .p-cam') as SVGGElement | null;
+    if (!g) {
+      g = el('g', { class: 'p-cam' }, svg) as SVGGElement;
+      el('path', { class: 'p-cam-fov' }, g); el('line', { class: 'p-cam-dir', x1: 0, y1: 0, y2: 0 }, g); el('circle', { class: 'p-cam-dot', cx: 0, cy: 0 }, g);
+    } else if (g !== svg.lastElementChild) svg.append(g);
+    const u = this.unitPerPx(), L = 60 * u, h = (Math.min(170, c.fov) / 2) * Math.PI / 180, a = L * Math.cos(h), b = L * Math.sin(h);
+    g.setAttribute('transform', `translate(${c.x} ${c.z}) rotate(${c.yaw})`);
+    g.classList.toggle('above', !c.inside);
+    g.querySelector('path')!.setAttribute('d', `M0 0 L${a} ${-b} A${L} ${L} 0 0 1 ${a} ${b} Z`);
+    g.querySelector('line')!.setAttribute('x2', String(L));
+    const dot = g.querySelector('circle')!; dot.setAttribute('r', String(7 * u)); dot.style.strokeWidth = String(2 * u);
+    for (const s of [g.querySelector('path')!, g.querySelector('line')!] as SVGElement[]) s.style.strokeWidth = String(1.5 * u);
   }
   /** 화면 1px = 도면 몇 mm — 벽 이름처럼 작은 평면도에서도 읽혀야 하는 글씨가 화면 크기를 지키게(CSS --u) */
   private pxUnit() { this.svg.style.setProperty('--u', String(this.unitPerPx())); }
   /** 화면 1px 이 도면 몇 mm 인지 */
   private unitPerPx() { const m = this.svg.getScreenCTM(); return m ? 1 / m.a : 1; }
   /** 처음 보기(방 전체 맞춤) */
-  fit() { this.view = { k: 1, ox: 0, oy: 0 }; this.applyView(); }
+  fit() { this.view = { k: 1, ox: 0, oy: 0 }; this.follow = true; if (this.camAt) this.centerOnCam(); else this.applyView(); }
   /** 방 좌표(mm) 범위를 화면 가운데로 크게 — 그 범위가 보기의 60% 쯤(Z 키 줌). 평면도는 트인 쪽이 아래로 돌아가 있어 같은 각도로 돌려 잰다 */
   focusBox(x0: number, z0: number, x1: number, z1: number) {
     if (!this.d) return;
+    this.follow = false;
     const r = this.d.room, rad = this.angle * Math.PI / 180, cx = r.w / 2, cz = r.d / 2;
     const rp = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]].map(([x, z]) => [cx + (x - cx) * Math.cos(rad) - (z - cz) * Math.sin(rad), cz + (x - cx) * Math.sin(rad) + (z - cz) * Math.cos(rad)]);
     const X0 = Math.min(...rp.map((p) => p[0])), X1 = Math.max(...rp.map((p) => p[0])), Y0 = Math.min(...rp.map((p) => p[1])), Y1 = Math.max(...rp.map((p) => p[1]));
@@ -100,7 +138,7 @@ export class PlanView {
     const k0 = this.view.k, k1 = Math.max(0.5, Math.min(10, k0 * f));
     if (k1 === k0) return;
     // 커서 아래 점이 그대로 있게 — 확대 전 · 후 그 점의 도면 좌표 차이만큼 가운데를 옮긴다
-    if (at) {
+    if (at && !this.follow) {   // 카메라 따라가기 중이면 카메라 자리를 가운데에 둔 채로 확대
       const r = this.svg.getBoundingClientRect(), u = this.unitPerPx();
       const dx = (at.x - (r.left + r.width / 2)) * u, dy = (at.y - (r.top + r.height / 2)) * u;
       this.view.ox += dx - dx * (k0 / k1); this.view.oy += dy - dy * (k0 / k1);
@@ -186,7 +224,7 @@ export class PlanView {
       const mid = [a[0] + f.dir[0] * (o.w / 2 + 300) - f.n[0] * (o.depth / 2 + 150), a[1] + f.dir[1] * (o.w / 2 + 300) - f.n[1] * (o.depth / 2 + 150)];
       const t = el('text', { x: mid[0], y: mid[1], class: 'p-sidelabel' }, svg); t.textContent = OPENING_INFO[o.kind].label;
     }
-    if (H) drawHouse(d, svg, this.spaceRooms);
+    if (H) drawHouse(d, svg, this.spaceRooms, this.showSwing);
     if (lvPts.length && !H) {
       el('polygon', { points: lvPts.map((p) => p.join(',')).join(' '), class: 'p-wall' }, svg);
       const f = wallFrame(r, d.openWall!), L = wallLength(r, d.openWall!);
@@ -349,6 +387,7 @@ export class PlanView {
     if (only) svg.replaceChildren();   // 벽 · 방 · 부엌 · 동선 · 설비를 다 걷어 내고 도면 그림만
     if (H && (this.showOverlay || only)) drawOverlay(d, svg, only);
     this.uprightText();
+    this.drawCam();
   }
 
   /** 동선 정보 — ① 작업 삼각형 변 길이 ② 통로 폭(치수선) ③ 이동 경로(거실 → 냉장고 → 싱크 → 쿡탑, 화살표 · 번호). 눌러지지 않는 겹친 층 */
@@ -561,7 +600,7 @@ export class PlanView {
   private move(e: PointerEvent) {
     if (this.pan) {
       if (!this.pan.moved && Math.hypot(e.clientX - this.pan.x, e.clientY - this.pan.y) < 4) return;
-      this.pan.moved = true;
+      this.pan.moved = true; this.follow = false;   // 직접 옮기면 카메라 따라가기를 끈다(「맞춤」으로 다시)
       const u = this.unitPerPx();
       this.view.ox = this.pan.ox - (e.clientX - this.pan.x) * u; this.view.oy = this.pan.oy - (e.clientY - this.pan.y) * u;
       this.applyView();
@@ -676,7 +715,7 @@ function houseBox(d: Design): { x0: number; z0: number; x1: number; z1: number }
 const ROOM_FILL: Record<string, string> = { living: '#f4f1ea', bed: '#f3efe6', bath: '#e6eef2', kitchen: '#f4f1ea', utility: '#ececec', dress: '#f1ede4', balcony: '#eef0ea', entry: '#ece8e0', other: '#f2f1ee' };
 /** 집 모드 평면도 — 도면에서 가져온 집(벽 실제 두께 · 방 · 문 · 창 · 방 이름). 부엌(엔진)은 그 위에 그린다.
  *  사용자 2026-11-17 「가져온 도면 정보가 평면도에도 적용되어야해」 · 「새로운 도면을 가져오면 기존 도면은 삭제해」(예전 부엌 · 거실 T자 그림을 안 그림) */
-function drawHouse(d: Design, svg: SVGGElement, picked: Set<string> | null = null) {
+function drawHouse(d: Design, svg: SVGGElement, picked: Set<string> | null = null, swing = true) {
   const h = d.house!, at = d.houseAt!, E = (p: [number, number]) => [p[0] - at.x, p[1] - at.z];
   const g = el('g', { class: 'p-house' }, svg);
   const kr = kitchenRoomOf(h)?.room;
@@ -701,13 +740,30 @@ function drawHouse(d: Design, svg: SVGGElement, picked: Set<string> | null = nul
       const m = (lo + hi) / 2, ov = (hi - lo) * 0.06, q = w.t / 5;
       el('line', hz ? { x1: lo, y1: c - q, x2: m + ov, y2: c - q, class: 'p-hdoor' } : { x1: c - q, y1: lo, x2: c - q, y2: m + ov, class: 'p-hdoor' }, g);
       el('line', hz ? { x1: m - ov, y1: c + q, x2: hi, y2: c + q, class: 'p-hdoor' } : { x1: c + q, y1: m - ov, x2: c + q, y2: hi, class: 'p-hdoor' }, g);
+    } else if (o.kind === 'door' && o.leaf === 'slide') {
+      // 방 사이 미닫이(houseDoorStyle) — 벽 속 문짝(두 짝이면 엇갈림) + 열리는 쪽 띠(색 · 문 열림 표시를 끄면 숨김)
+      const m = (lo + hi) / 2, q = w.t / 5, two = hi - lo >= 1300;
+      if (two) {
+        el('line', hz ? { x1: lo, y1: c - q, x2: m + 25, y2: c - q, class: 'p-hdoor' } : { x1: c - q, y1: lo, x2: c - q, y2: m + 25, class: 'p-hdoor' }, g);
+        el('line', hz ? { x1: m - 25, y1: c + q, x2: hi, y2: c + q, class: 'p-hdoor' } : { x1: c + q, y1: m - 25, x2: c + q, y2: hi, class: 'p-hdoor' }, g);
+      } else el('line', hz ? { x1: lo, y1: c, x2: hi, y2: c, class: 'p-hdoor p-hslide' } : { x1: c, y1: lo, x2: c, y2: hi, class: 'p-hdoor p-hslide' }, g);
+      if (swing) {
+        const d0 = w.t / 2, d1 = w.t / 2 + 200;
+        for (const sd of [1, -1]) el('rect', hz ? { x: lo, y: Math.min(c + sd * d0, c + sd * d1), width: hi - lo, height: d1 - d0, class: 'p-swingfill' } : { x: Math.min(c + sd * d0, c + sd * d1), y: lo, width: d1 - d0, height: hi - lo, class: 'p-swingfill' }, g);
+      }
     } else if (o.kind === 'door') {
-      // 문 — 경첩 자리에서 열리는 쪽으로 문짝 선 + 4분의 1 호
-      const hp = (o.hinge === 1 ? p1 : p0), fp = (o.hinge === 1 ? p0 : p1), sd = (o.side ?? 1) * (w.t / 2), r = o.w, dir = sd > 0 ? 1 : -1;
+      // 문 — 경첩 자리에서 열리는 쪽으로 문짝 선 + 4분의 1 호(양여닫이는 양 끝에서 하나씩) + 열리는 자리 색(사용자 2026-12-04 「영역을 색을 좀 추가해서」)
+      const sd = (o.side ?? 1) * (w.t / 2), dir = sd > 0 ? 1 : -1;
       const P = (along: number, across: number) => (hz ? [along, c + across] : [c + across, along]);
-      const leaf = P(hp, sd + dir * r), q0 = P(fp, sd), q1 = P(hp, sd);
-      el('line', { x1: q1[0], y1: q1[1], x2: leaf[0], y2: leaf[1], class: 'p-hdoor' }, g);
-      el('path', { d: `M ${leaf[0]} ${leaf[1]} A ${r} ${r} 0 0 ${(hz ? (fp > hp) === (dir > 0) : (fp > hp) !== (dir > 0)) ? 0 : 1} ${q0[0]} ${q0[1]}`, class: 'p-hdoor' }, g);
+      const sa = o.leaf === 'double' ? (o.split ?? 0.5) : 1;
+      const leaves: [number, number, number][] = o.leaf === 'double' ? [[p0, p0 + s * o.w * sa, o.w * sa], [p1, p0 + s * o.w * sa, o.w * (1 - sa)]] : [[o.hinge === 1 ? p1 : p0, o.hinge === 1 ? p0 : p1, o.w]];
+      for (const [hp, fp, r] of leaves) {
+        const leaf = P(hp, sd + dir * r), q0 = P(fp, sd), q1 = P(hp, sd);
+        const sweep = (hz ? (fp > hp) === (dir > 0) : (fp > hp) !== (dir > 0)) ? 0 : 1;
+        if (swing) el('path', { d: `M ${q1[0]} ${q1[1]} L ${leaf[0]} ${leaf[1]} A ${r} ${r} 0 0 ${sweep} ${q0[0]} ${q0[1]} Z`, class: 'p-swingfill' }, g);
+        el('line', { x1: q1[0], y1: q1[1], x2: leaf[0], y2: leaf[1], class: 'p-hdoor' }, g);
+        el('path', { d: `M ${leaf[0]} ${leaf[1]} A ${r} ${r} 0 0 ${sweep} ${q0[0]} ${q0[1]}`, class: swing ? 'p-hdoor' : 'p-hdoor p-hswing-off' }, g);
+      }
     }
   }
   for (const rm of h.rooms) {

@@ -8,6 +8,7 @@
 //   userData.lmCell = 텍셀 배율 — 주방이 든 방 1, 나머지 방 2(굽는 시간을 줄인다. 주방 밖은 그늘 경계가 조금 무르다)
 import * as THREE from 'three';
 import { buildHouse3D } from '@floorplan/house3d';
+import { restyleDoors, restyleWindows } from './houseDoorModels';
 import { cellOutline, inside, largestRect } from './houseKitchen';
 import { roomCeiling } from './houseCeil';
 import { openAirIds, terraceIds, type HouseInfo, type P2 } from './house';
@@ -68,6 +69,10 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   if (!d.house || !d.houseAt) return null;
   const at = d.houseAt, h = doorwayRooms(d.house as HouseInfo) as typeof d.house, H = d.room.h;
   const g = buildHouse3D(h as Parameters<typeof buildHouse3D>[0], d.houseAt, { H, labels: true });
+  // 문 종류 — 양여닫이 · 미닫이 모델로 바꿔 끼우고, 모든 문 바닥에 열림 영역(사용자 2026-12-04)
+  restyleDoors(g, h as HouseInfo, at);
+  // 창 · 유리 미닫이 — 바깥벽 이중창 · 실내 단창(블렌더 부품)
+  restyleWindows(g, h as HouseInfo, at);
   const marks = g.getObjectByName('plan-marks');
   if (marks) marks.visible = false;      // 도면 표기(문 · 창 기호 · 방 이름)는 위에서 볼 때만 — 우선 숨김
   const rooms = h.rooms.filter((r) => !r.blocked);
@@ -291,7 +296,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
     }
   }
   // 문 · 창 — 가운데가 든 벽 마디
-  for (const c of g.children) if (/^house-(door|window|entry-door)$/.test(c.name)) { const b = new THREE.Box3().setFromObject(c).getCenter(new THREE.Vector3()); const sg = segOf(b.x, b.z); if (sg) c.userData.houseWall = sg; }
+  for (const c of g.children) if (/^house-(door|window|entry-door|slide)$/.test(c.name)) { const b = new THREE.Box3().setFromObject(c).getCenter(new THREE.Vector3()); const sg = segOf(b.x, b.z); if (sg) c.userData.houseWall = sg; }
   // 방 벽 면 — 벽 마디마다 어느 쪽에 어느 방이 있나(벽을 따라 0.5m 마다 양옆 0.15m 를 찍어 본다). n = 그 방 안쪽, p = 그 면 위 한 점(엔진 m).
   //   화면(scene)이 쓴다 — 고른 공간의 벽 · 카메라 쪽 벽(반투명) · 외벽(한쪽에만 방) 가리기
   const faces: { seg: string; room: string; n: [number, number]; p: [number, number] }[] = [];
@@ -395,7 +400,7 @@ export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group
   }
   // ② 문 · 창 — 한 짝 안에서 같은 재질 부품끼리(문선 6 + 문틀 3 → 1, 손잡이 6 + 경첩 3 → 1 …). 문 하나 19개 → 3개
   for (const c of g.children) {
-    if (!/^house-(door|window|entry-door)$/.test(c.name)) continue;
+    if (!/^house-(door|window|entry-door|slide)$/.test(c.name)) continue;
     const by = new Map<THREE.Material, THREE.Mesh[]>();
     //   유리(window-glass)는 합치지 않는다 — 라이트맵 굽기가 유리 물체 하나하나에서 「창으로 드는 하늘빛」 면을 잡는다(scene lightIn). 두 짝을 합치면 빛 면이
     //   바깥 유리 면 하나로 합쳐져 안쪽 짝 자리의 빛이 창짝 뒤로 물러나고, 그 방 벽이 어두워졌다(2026-11-25 합치기 전후 비교 — 침실 벽 하늘빛 30% 감소)
@@ -466,7 +471,9 @@ function buildSeeGraph(house: THREE.Object3D): Map<string, Set<string>> {
       if (sz.x < sz.z) across(1, 0, sz.x / 2); else across(0, 1, sz.z / 2);
       continue;
     }
-    if (!/^house-(door|window|entry-door)$/.test(c.name)) continue;
+    // 미닫이(house-slide — 유리 미닫이문, 도면 쪽이 창 모델로 만든다)도 문 · 창과 같이. 예전엔 세 곳(벽 마디 · 부품 합치기 · 여기) 다 빠져 있어
+    //   유리 미닫이 너머 방이 「안 보이는 방」이 되어 시점을 내리면 통째로 사라졌다(사용자 2026-12-04 「왜 벽이 뚫리는거지?」)
+    if (!/^house-(door|window|entry-door|slide)$/.test(c.name)) continue;
     box.setFromObject(c); if (box.isEmpty()) continue; box.getCenter(ctr);
     const sid = [c.userData.houseWall as string | string[] | undefined].flat()[0];
     const sg = (sid ? segs.find((x) => x.id === sid) : undefined) ?? nearestSeg(segs, ctr.x, ctr.z);
@@ -480,6 +487,32 @@ function buildSeeGraph(house: THREE.Object3D): Map<string, Set<string>> {
       if (/leaf/.test(m.name)) { leaf = true; const b = new THREE.Box3().setFromObject(m).getSize(sz); if (Math.abs(nx) * b.x + Math.abs(nz) * b.z > 0.25) through = true; }
     });
     if (through || !leaf) across(nx, nz, sg.t / 2);
+  }
+  // 벽 없이 트인 곳 — 방 경계(벽 중심선)를 따라 0.1m 마다 허리 높이(1.0m)에서 경계를 가로질러 짧은 광선(0.5m)을 쏴, 벽 · 문 · 창 · 막힌 덩어리에
+  //   50cm 넘게 연달아 안 맞으면 양쪽 방을 잇는다(벽 모서리 · 이음 틈은 한두 점이라 걸러진다). 벽 마디(wallSegs)는 트인 자리까지 한 줄로 이어져 있어(부엌 엔진의 「트임」은 물체도 없다) 마디만으로는 못 찾는다.
+  //   예전엔 문 · 창 · 낮은 벽만 이어 부엌 앞 트임으로 이어진 거실이 「안 보이는 방」이 되어, 부엌 안에서 시점을 내리면 거실 벽 · 가구가 사라졌다
+  //   (사용자 2026-12-04 「시점을 내리면 저기만 저렇게 벽이랑 가구가 사라진다」)
+  const blockers = house.children.filter((c) => /^house-(wall|out|solid|door|window|entry-door|slide|lowwall)$/.test(c.name));
+  const rc = new THREE.Raycaster(); rc.layers.enableAll(); rc.far = 0.5;
+  const ro = new THREE.Vector3(), rd = new THREE.Vector3();
+  for (const r of rooms) {
+    const pl = r.poly;
+    for (let i = 0; i < pl.length; i++) {
+      const a = pl[i], b = pl[(i + 1) % pl.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L < 0.3) continue;
+      const tx = (b[0] - a[0]) / L, tz = (b[1] - a[1]) / L, nx = -tz, nz = tx;
+      for (const k of [1, -1]) {
+        let run = 0, other: string | undefined;
+        for (let s = 0.05; s < L; s += 0.1) {
+          const x = a[0] + tx * s, z = a[1] + tz * s, o = roomAt(x + nx * k * 0.25, z + nz * k * 0.25);
+          if (!o || o === r.id || roomAt(x - nx * k * 0.25, z - nz * k * 0.25) !== r.id || g.get(r.id)?.has(o)) { run = 0; continue; }
+          rc.set(ro.set(x - nx * k * 0.25, 1, z - nz * k * 0.25), rd.set(nx * k, 0, nz * k));
+          if (rc.intersectObjects(blockers, true).length) { run = 0; continue; }
+          if (o !== other) { other = o; run = 0; }
+          if (++run >= 5) link(r.id, o);
+        }
+      }
+    }
   }
   return g;
 }

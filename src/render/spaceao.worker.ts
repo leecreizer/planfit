@@ -8,13 +8,22 @@ import * as THREE from 'three';
 import { MeshBVH, SAH } from 'three-mesh-bvh';
 
 /** bake = 다운라이트(실시간 그림자가 없다) — 그림자 포함 직접광을 조명 층에 굽는다. 아니면(해·메인 조명·라인) 실시간이 그리고 튄 빛 씨앗으로만 */
-export type Spot = { p: number[]; d: number[]; cosO: number; cosI: number; rgb: number[]; area?: boolean; bake?: boolean };
-export type Win = { c: number[]; u: number[]; v: number[]; n: number[]; rgb: number[] };   // c = 창 면 가운데(바깥쪽), u·v = 반 너비 벡터, n = 방 안쪽
-export type LightIn = { sunDir: number[]; sunRgb: number[]; spots: Spot[]; wins: Win[] };
+/** layer = 빛 층(2 = 메인 조명 · 3 = 다운라이트, 기본 3) — 층마다 따로 구워 세기 · 색을 다시 굽지 않고 바꾼다(spaceao.ts LAYERS) */
+export type Spot = { p: number[]; d: number[]; cosO: number; cosI: number; rgb: number[]; area?: boolean; bake?: boolean; layer?: number };
+/** 사각 면광원(메인 조명 — 평판 등기구의 빛나는 면). c = 가운데 · u·v = 반 너비 벡터 · n = 비추는 쪽 · rgb = 휘도(정면 광도 ÷ 넓이).
+ *  사용자 2026-12-04 「메인조명은 4각형 조명으로 적용되어야해」 — 예전엔 한 점에서 원뿔로 비춰 벽에 둥근 빛 테두리가 졌다.
+ *  cosA = 퍼짐 각(정면에서 잰 반각)의 코사인 — 그 밖으로는 빛이 없다(0 · 없음 = 반구 전체). range = 번짐 거리(m) — 그 거리에서 0 이 되게 줄어든다(0 · 없음 = 끝없이) */
+export type Rect = { c: number[]; u: number[]; v: number[]; n: number[]; rgb: number[]; layer?: number; bake?: boolean; cosA?: number; range?: number };
+export type Win = { c: number[]; u: number[]; v: number[]; n: number[]; rgb: number[]; cosA?: number; range?: number };   // c = 창 면 가운데(바깥쪽), u·v = 반 너비 벡터, n = 방 안쪽
+/** 빛 값(sunRgb · 창 rgb · 조명 rgb)은 굽는 기준 세기(슬라이더와 무관) — 지금 세기 · 색은 gain(층마다 rgb 배율)으로 섞을 때 곱한다.
+ *  층: 0 = 해(튄 빛만) · 1 = 창 하늘빛 · 2 = 메인 조명 · 3 = 다운라이트 */
+export type LightIn = { sunDir: number[]; sunRgb: number[]; spots: Spot[]; wins: Win[]; rects?: Rect[]; gain?: number[][] };
 type Job = {
   id: string; key: string; occ?: Float32Array; uv?: Float32Array; alb?: Float32Array; nShell: number; nWall?: number;
   mode: 'direct' | 'bounce'; samples: Float32Array; light: LightIn; rays: number;
   src?: Float32Array; W?: number; H?: number; avg?: number[]; tix?: Int32Array;
+  /** 튄 빛에서 셀 층(안 켠 층은 건너뛴다) */
+  act?: number[];
 };
 const ctx = self as unknown as { onmessage: (e: MessageEvent<Job>) => void; postMessage: (m: unknown, t?: Transferable[]) => void };
 
@@ -22,6 +31,13 @@ let cache: { key: string; bvh: MeshBVH; pos: Float32Array; uv: Float32Array; alb
 const ray = new THREE.Ray(), o = new THREE.Vector3(), nrm = new THREE.Vector3(), t = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), q = new THREE.Vector3();
 const tri = new THREE.Triangle(), bary = new THREE.Vector3(), hp = new THREE.Vector3();
 
+/** 면광원 빛 모양 — 퍼짐 각(광원 면 정면과 이루는 각의 코사인 cw 가 cosA 아래면 0, 가장자리 35% 는 부드럽게) × 번짐 거리(range 에서 0 — three 의 조명 거리 감쇠와 같은 식) */
+function shape(cw: number, dist: number, cosA?: number, range?: number) {
+  let f = 1;
+  if (cosA && cosA > 0.02) f *= THREE.MathUtils.smoothstep(cw, cosA, Math.min(1, cosA + (1 - cosA) * 0.35));
+  if (range && range > 0) { const x = dist / range; if (x >= 1) return 0; const y = 1 - x * x * x * x; f *= y * y; }
+  return f;
+}
 /** p 에서 dir 로 far 안에 막히는 것이 있나 */
 function blocked(bvh: MeshBVH, p: THREE.Vector3, dir: THREE.Vector3, far: number) {
   ray.origin.copy(p); ray.direction.copy(dir);
@@ -61,8 +77,9 @@ ctx.onmessage = e => {
   };
 
   if (j.mode === 'direct') {
-    // 출력: 표본마다 [씨앗(실시간 직접광 + 하늘) r g b, 하늘 r g b, 조명 층(다운라이트 직접광) r g b, 묻힘(0/1), 가까운 트임(0~1)]
-    const S = 11, out = new Float32Array(n * S);
+    // 출력: 표본마다 [씨앗 네 층(해 · 창 하늘빛 · 메인 · 다운라이트 — 그 면에 직접 든 빛) rgb × 4, 구울 직접광(메인 rgb · 다운라이트 rgb), 묻힘(0/1), 가까운 트임(0~1)]
+    //   씨앗 = 튄 빛의 출발. 구울 직접광 = 그중 라이트맵에 담을 것(bake — 실시간 그림자가 없는 조명). 창 하늘빛은 씨앗이 곧 구울 직접광, 해는 실시간이 그려 굽지 않는다
+    const S = 20, out = new Float32Array(n * S);
     // 가까운 트임 — 50cm 안만 보는 짧은 광선(코사인 분포)이 얼마나 막히나. 가까이 막힐수록 많이 뺀다(거리에 따라 줄어듦).
     //   튄 빛은 잡티 때문에 30cm 격자로 고르게 해서 모서리 · 상부장 밑 · 장 사이 그늘이 지워졌다(사용자 2026-11-20 「코너장이나 코너쪽 라이트맵이 이상해」).
     //   짧은 광선이라 잡티가 적고 빠르다 — 메인이 고른 튄 빛에 텍셀마다 곱해 그늘을 되살린다
@@ -93,19 +110,19 @@ ctx.onmessage = e => {
         });
         if ((hit[0] === 2 && hit[1] > 0) || (hit[1] === 2 && hit[0] > 0)) { inside = true; break; }
       }
-      out[i * S + 9] = back >= 3 || cover >= 6 || inside ? 1 : 0;
+      out[i * S + 18] = back >= 3 || cover >= 6 || inside ? 1 : 0;
       let occ = 0;
       for (let k = 0; k < NA; k++) {
         hemi(i, Math.floor((k + 0.5) * j.rays / NA)); ray.origin.copy(o); ray.direction.copy(d);
         const h = bvh.raycastFirst(ray, THREE.DoubleSide, 0, RA);
         if (h) occ += 1 - h.distance / RA;
       }
-      out[i * S + 10] = 1 - occ / NA;
-      let r = 0, g = 0, bb = 0, lr = 0, lg = 0, lb = 0;
+      out[i * S + 19] = 1 - occ / NA;
+      const oi = i * S;
       // 해 — 조도 × cos
       if (sunOn) {
         const c = nrm.dot(sd);
-        if (c > 0 && !blocked(bvh, o, sd, 60)) { r += L.sunRgb[0] * c; g += L.sunRgb[1] * c; bb += L.sunRgb[2] * c; }
+        if (c > 0 && !blocked(bvh, o, sd, 60)) { out[oi] = L.sunRgb[0] * c; out[oi + 1] = L.sunRgb[1] * c; out[oi + 2] = L.sunRgb[2] * c; }
       }
       // 조명 — 광도 × 각 감쇠 × cos / 거리²
       for (const s of L.spots) {
@@ -115,15 +132,41 @@ ctx.onmessage = e => {
         const att = s.area ? Math.max(0, ca) : THREE.MathUtils.smoothstep(ca, s.cosO, s.cosI);
         if (att <= 0 || blocked(bvh, o, q, dist - 0.02)) continue;
         const k = att * c / Math.max(dist * dist, 0.09);   // 30cm 안은 점광원 근사가 터진다(벽에 붙은 라인 조명) — 그 거리로 묶는다
-        if (s.bake) { lr += s.rgb[0] * k; lg += s.rgb[1] * k; lb += s.rgb[2] * k; } else { r += s.rgb[0] * k; g += s.rgb[1] * k; bb += s.rgb[2] * k; }
+        const ly = s.layer === 2 ? 2 : 3, so = oi + ly * 3;
+        out[so] += s.rgb[0] * k; out[so + 1] += s.rgb[1] * k; out[so + 2] += s.rgb[2] * k;
+        if (s.bake) { const bo = oi + 12 + (ly - 2) * 3; out[bo] += s.rgb[0] * k; out[bo + 1] += s.rgb[1] * k; out[bo + 2] += s.rgb[2] * k; }
       }
-      out[i * S + 6] = lr; out[i * S + 7] = lg; out[i * S + 8] = lb;
+      // 사각 면광원 — 면을 나눠 그림자 광선(가까우면 3×3 · 그다음 2×2 · 4m 넘으면 가운데 하나): 휘도 × cos(받는 면) × cos(광원 면) × 넓이 / 거리²
+      if (L.rects) for (const w of L.rects) {
+        const ex = o.x - w.c[0], ey = o.y - w.c[1], ez = o.z - w.c[2];
+        if (ex * w.n[0] + ey * w.n[1] + ez * w.n[2] <= 0) continue;                // 광원 뒤쪽(천장)
+        const dc = Math.hypot(ex, ey, ez), n2 = dc < 1.2 ? 3 : dc < 4 ? 2 : 1;
+        if (w.range && dc - Math.hypot(w.u[0], w.u[1], w.u[2]) - Math.hypot(w.v[0], w.v[1], w.v[2]) > w.range) continue;   // 번짐 거리 밖
+        const area = 4 * Math.hypot(w.u[0], w.u[1], w.u[2]) * Math.hypot(w.v[0], w.v[1], w.v[2]) / (n2 * n2);
+        let tr = 0;
+        for (let a = 0; a < n2; a++) for (let c2 = 0; c2 < n2; c2++) {
+          const jit = n2 > 1 ? 0.8 : 0;
+          const fa = ((a + 0.5 + ((i * 0.37 + c2 * 0.13) % 1 - 0.5) * jit) / n2) * 2 - 1, fb = ((c2 + 0.5 + ((i * 0.71 + a * 0.29) % 1 - 0.5) * jit) / n2) * 2 - 1;
+          q.set(w.c[0] + w.u[0] * fa + w.v[0] * fb - o.x, w.c[1] + w.u[1] * fa + w.v[1] * fb - o.y, w.c[2] + w.u[2] * fa + w.v[2] * fb - o.z);
+          const dist = q.length(); q.divideScalar(dist);
+          const cr = nrm.dot(q), cw = -(q.x * w.n[0] + q.y * w.n[1] + q.z * w.n[2]);
+          if (cr <= 0 || cw <= 0) continue;
+          const sh = shape(cw, dist, w.cosA, w.range);
+          if (sh <= 0 || blocked(bvh, o, q, dist - 0.01)) continue;
+          tr += sh * cr * cw * area / Math.max(dist * dist, 0.01);
+        }
+        if (tr <= 0) continue;
+        const ly = w.layer === 3 ? 3 : 2, so = oi + ly * 3;
+        out[so] += w.rgb[0] * tr; out[so + 1] += w.rgb[1] * tr; out[so + 2] += w.rgb[2] * tr;
+        if (w.bake !== false) { const bo = oi + 12 + (ly - 2) * 3; out[bo] += w.rgb[0] * tr; out[bo + 1] += w.rgb[1] * tr; out[bo + 2] += w.rgb[2] * tr; }
+      }
       // 창 하늘빛 — 면광원 적분: 휘도 × cos(받는 면) × cos(창) × 넓이 / 거리². 아래(땅)를 보는 방향은 어둡게
       let sr = 0, sg = 0, sb = 0;
       for (const w of L.wins) {
         // 창까지 거리로 광선 수를 고른다 — 가까우면(3.5m 안) 4×4, 그다음 3×3, 6m 넘으면 2×2. 집 모드는 창이 10여 개라 모두 4×4 로 쏘면 직접광 시간이 창 수만큼 늘었다.
         // 먼저 조금만 쏴 본다(6m 넘으면 가운데 한 줄 · 2m 넘으면 2×2): 모두 막혔으면 그 창은 건너뛴다 — 다른 방 창은 거의 다 여기서 끝난다
         const dc = Math.hypot(w.c[0] - o.x, w.c[1] - o.y, w.c[2] - o.z);
+        if (w.range && dc - Math.hypot(w.u[0], w.u[1], w.u[2]) - Math.hypot(w.v[0], w.v[1], w.v[2]) > w.range) continue;   // 번짐 거리 밖
         const full = dc > 6 ? 2 : dc > 3.5 ? 3 : WS, pre = dc > 6 ? 1 : dc > 2 ? 2 : 0;
         let tr = 0, tg = 0, tb = 0;
         const shoot = (n2: number, jit: number) => {
@@ -134,10 +177,12 @@ ctx.onmessage = e => {
             q.set(w.c[0] + w.u[0] * fa + w.v[0] * fb - o.x, w.c[1] + w.u[1] * fa + w.v[1] * fb - o.y, w.c[2] + w.u[2] * fa + w.v[2] * fb - o.z);
             const dist = q.length(); q.divideScalar(dist);
             const cr = nrm.dot(q), cw = -(q.x * w.n[0] + q.y * w.n[1] + q.z * w.n[2]);
-            if (cr <= 0 || cw <= 0 || blocked(bvh, o, q, dist - 0.01)) continue;
+            if (cr <= 0 || cw <= 0) continue;
+            const sh = shape(cw, dist, w.cosA, w.range);
+            if (sh <= 0 || blocked(bvh, o, q, dist - 0.01)) continue;
             open++;
             const sky = q.y >= 0 ? 1 + q.y : 0.35;      // 하늘(위) 쪽이 밝고 땅(아래) 쪽은 어둡다
-            const k = sky * cr * cw * area / (dist * dist);
+            const k = sh * sky * cr * cw * area / (dist * dist);
             tr += w.rgb[0] * k; tg += w.rgb[1] * k; tb += w.rgb[2] * k;
           }
           return open;
@@ -146,47 +191,46 @@ ctx.onmessage = e => {
         shoot(full, 0.8);
         sr += tr; sg += tg; sb += tb;
       }
-      out[i * S] = r + sr; out[i * S + 1] = g + sg; out[i * S + 2] = bb + sb;
-      out[i * S + 3] = sr; out[i * S + 4] = sg; out[i * S + 5] = sb;
+      out[oi + 3] = sr; out[oi + 4] = sg; out[oi + 5] = sb;
     }
     ctx.postMessage({ id: j.id, out, ms: [Math.round(t1 - t0), Math.round(performance.now() - t1)], tris: pos.length / 9 }, [out.buffer]);
     return;
   }
 
   // ---- 튄 빛 — 반구 광선이 맞은 면: 공간 면이면 씨앗 지도에서 그 자리 빛을, 가구면 방 평균 빛을 · 반사율을 곱해
-  // 씨앗은 두 층(6 칸) — [기본(해·하늘·실시간 조명) rgb, 조명 층 rgb]. 튄 빛도 두 층으로 돌려줘 조명 밝기를 다시 굽지 않고 바꾼다
-  const src = j.src!, W = j.W!, H = j.H!, avg = j.avg!;
-  const out = new Float32Array(n * 6);
-  const look = (u: number, v: number, c: number) => {   // 쌍선형
-    const x = u * W - 0.5, y = v * H - 0.5, x0 = Math.max(0, Math.min(W - 1, Math.floor(x))), y0 = Math.max(0, Math.min(H - 1, Math.floor(y)));
-    const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = Math.min(1, Math.max(0, x - x0)), fy = Math.min(1, Math.max(0, y - y0));
-    const s = (xx: number, yy: number) => src[(yy * W + xx) * 6 + c];
-    return (s(x0, y0) * (1 - fx) + s(x1, y0) * fx) * (1 - fy) + (s(x0, y1) * (1 - fx) + s(x1, y1) * fx) * fy;
-  };
+  // 씨앗은 네 층(12 칸) — [해 · 창 하늘빛 · 메인 · 다운라이트] rgb. 튄 빛도 층마다 돌려줘 세기 · 색을 다시 굽지 않고 바꾼다. 안 켠 층(act 에 없는)은 세지 않는다
+  const src = j.src!, W = j.W!, H = j.H!, avg = j.avg!, NC = 12;
+  const out = new Float32Array(n * NC);
+  const chs: number[] = []; for (const l of j.act ?? [0, 1, 2, 3]) chs.push(l * 3, l * 3 + 1, l * 3 + 2);
   // 가구 면이 내보내는 빛 — 그 면에 든 빛을 모른다. 방 평균을 쓰면 벽에 붙은 판 뒤쪽(책상 타공판 뒤 벽)도 평균만큼 밝아졌다(실측).
   // 그래서 광선을 쏜 텍셀 자기 자리 빛(가까운 가구는 비슷한 빛을 받는다) + 평균의 15% — 자기 자리가 그늘이면 가구 뒤도 그늘
-  const acc = new Float64Array(6), fur = new Float64Array(6), tix = j.tix!;
+  const acc = new Float64Array(NC), fur = new Float64Array(NC), tix = j.tix!;
   for (let i = 0; i < n; i++) {
     frame(i);
     acc.fill(0);
-    for (let c = 0; c < 6; c++) fur[c] = Math.min(src[tix[i] * 6 + c], 2 * avg[c]) + 0.15 * avg[c];
+    for (const c of chs) fur[c] = Math.min(src[tix[i] * NC + c], 2 * avg[c]) + 0.15 * avg[c];
     for (let k = 0; k < j.rays; k++) {
       hemi(i, k); ray.origin.copy(o); ray.direction.copy(d);
       const h = bvh.raycastFirst(ray, THREE.DoubleSide, 0, 30);
       if (!h || !h.face) continue;                     // 창 밖으로 나간 광선 — 하늘빛은 'direct' 에서 창 면으로 셌다
       if (h.face.normal.dot(d) > 0) continue;           // 면 뒤쪽
       const ti = Math.floor(h.face.a / 3);
-      const al = [alb[ti * 3], alb[ti * 3 + 1], alb[ti * 3 + 2]];
+      const a0 = alb[ti * 3], a1 = alb[ti * 3 + 1], a2 = alb[ti * 3 + 2];
       if (ti < j.nShell) {
         tri.a.fromArray(pos, ti * 9); tri.b.fromArray(pos, ti * 9 + 3); tri.c.fromArray(pos, ti * 9 + 6);
         tri.getBarycoord(hp.copy(h.point), bary);
         const u = uv[ti * 6] * bary.x + uv[ti * 6 + 2] * bary.y + uv[ti * 6 + 4] * bary.z;
         const v = uv[ti * 6 + 1] * bary.x + uv[ti * 6 + 3] * bary.y + uv[ti * 6 + 5] * bary.z;
-        for (let c = 0; c < 6; c++) acc[c] += al[c % 3] * look(u, v, c);
-      } else for (let c = 0; c < 6; c++) acc[c] += al[c % 3] * fur[c];
+        // 쌍선형 — 자리 · 가중은 한 번만 구하고 층마다 읽는다
+        const x = u * W - 0.5, y = v * H - 0.5, x0 = Math.max(0, Math.min(W - 1, Math.floor(x))), y0 = Math.max(0, Math.min(H - 1, Math.floor(y)));
+        const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = Math.min(1, Math.max(0, x - x0)), fy = Math.min(1, Math.max(0, y - y0));
+        const i00 = (y0 * W + x0) * NC, i10 = (y0 * W + x1) * NC, i01 = (y1 * W + x0) * NC, i11 = (y1 * W + x1) * NC;
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+        for (const c of chs) { const m = c % 3; acc[c] += (m === 0 ? a0 : m === 1 ? a1 : a2) * (src[i00 + c] * w00 + src[i10 + c] * w10 + src[i01 + c] * w01 + src[i11 + c] * w11); }
+      } else for (const c of chs) { const m = c % 3; acc[c] += (m === 0 ? a0 : m === 1 ? a1 : a2) * fur[c]; }
     }
     // 코사인 분포 표본이라 조도 = 평균(반사율 × 맞은 면 조도)
-    for (let c = 0; c < 6; c++) out[i * 6 + c] = acc[c] / j.rays;
+    for (const c of chs) out[i * NC + c] = acc[c] / j.rays;
   }
   ctx.postMessage({ id: j.id, out, ms: [Math.round(t1 - t0), Math.round(performance.now() - t1)], tris: pos.length / 9 }, [out.buffer]);
 };

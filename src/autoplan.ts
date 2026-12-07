@@ -8,6 +8,7 @@ import type { KitchenCatalog, ModuleDef, Series } from './kjlLib';
 import { byPriority, FILL_MAX, FILL_MIN, nudge, rowGroup, widenThinFills } from './reorder';
 import { applianceOf, hoodKindOf } from './catalog';
 import { sideGaps } from './clearance';
+import { flexLow } from './kitchenWindows';
 import {
   OPENING_INFO, bumpRects, cabSpan, clearOf, isKitchenWall, nextWall, prevWall, roundDesign, viewWalls, wallFrame, wallLength, wallName, wallPoint,
   WANT_LABEL, type Design, type LayoutKind, type Opening, type Room, type StyleKind, type WallId, ISLAND_TABLE, type IslandStyle,
@@ -78,6 +79,11 @@ interface Run {
 export const PANTRY_W = 1000;
 const frameOf = (r: Room, w: WallId): Frame => { const f = wallFrame(r, w); return { o: f.o as [number, number], dir: f.dir as [number, number], n: f.n as [number, number] }; };
 
+/** 구석 a → b(= nextWall(a)) 에서 키큰장 줄이 도면 상자대로 구석에서 떨어져 섰나 — 그러면 두 줄은 이 구석에서 잇지 않는다(n12) */
+export function tallAway(a: WallId, b: WallId, tallOnly: WallId[], runLen?: Design['runLen']): boolean {
+  return (tallOnly.includes(b) && runLen?.[b]?.from === 'end') || (tallOnly.includes(a) && runLen?.[a]?.from === 'start');
+}
+
 function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: string[] = [], fridgeAt?: Design['fridgeAt'], openWall?: WallId | null, fridgeD = 720, pantry = false, runLen?: Design['runLen'], span?: (w: WallId) => [number, number], cornerFlip?: Design['cornerFlip'], tallOnly: WallId[] = []): Run[] {
   const front = viewWalls(openWall).front;
   const viewName = (w: WallId) => wallName(openWall, w);
@@ -96,8 +102,7 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
     // 키큰장 줄과 만나는 구석 — 키큰장 줄이 구석까지 가고, 옆 줄은 키큰장 깊이(냉장고면 냉장고 깊이)만큼 비우고 시작 · 끝
     if (tallOnly.includes(A.wall) || tallOnly.includes(B.wall)) {
       // 도면에서 키큰장이 이 구석에서 떨어져 선 쪽(runLen.from)이면 구석을 잇지 않는다 — 옆 줄이 벽 끝까지(n12: 오른쪽 아래 키큰장 · 위 상판은 구석까지)
-      const away = (tallOnly.includes(B.wall) && runLen?.[B.wall]?.from === 'end') || (tallOnly.includes(A.wall) && runLen?.[A.wall]?.from === 'start');
-      if (away) continue;
+      if (tallAway(A.wall, B.wall, tallOnly, runLen)) continue;
       const TD = Math.max(BASE_D + 20, fridgeD);
       if (tallOnly.includes(B.wall) && !tallOnly.includes(A.wall)) { A.cornerEnd = 'skip'; A.b = A.L - TD; A.wb = A.L - TD; A.fridgeCornerEnd = true; }
       else { B.cornerStart = 'skip'; B.a = TD; B.wa = TD; B.fridgeCornerStart = true; }
@@ -169,7 +174,8 @@ function makeRuns(room: Room, walls: WallId[], openings: Opening[] = [], notes: 
   if (runLen) for (const w of walls) {
     const cfg = runLen[w], r = runs.get(w)!;
     if (!cfg?.len) continue;
-    const cS = set.has(prevWall(w)), cE = set.has(nextWall(w));
+    // 키큰장이 떨어져 선 구석(tallAway)은 이어진 구석이 아니다 — 그쪽이 잘릴 끝(사용자 도면 2026-12-04: 왼쪽 키큰장이 위 구석에서 떨어져 서고 위 상판은 창 너머부터)
+    const cS = set.has(prevWall(w)) && !tallAway(prevWall(w), w, tallOnly, runLen), cE = set.has(nextWall(w)) && !tallAway(w, nextWall(w), tallOnly, runLen);
     const tallFrom = tallOnly.includes(w) && cfg.from ? cfg.from : null;   // 키큰장 줄은 도면 상자가 선 쪽 그대로
     if (cS && cE && !tallFrom) continue;                          // 양 끝이 코너 — 자를 쪽이 없다
     const fromEnd = tallFrom ? tallFrom === 'end' : cS ? false : cE ? true : cfg.from === 'end';
@@ -829,6 +835,25 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
         } else c = (longest[0] + longest[1]) / 2 + (v.flip ? 300 : -300);
         fixed.push({ key: d.style === 'storage' ? 'drawer3' : hobKey(hw), w: hw, c, tag: 'hob' });
         if (win && c > win.t - 300 && c < win.t + win.w + 300) hobUnderWindow = true;
+        // 빌트인 오븐장 — 일반 장보다 먼저 쿡탑 옆 600 을 잡는다(싱크 반대쪽, 같은 줄에 싱크가 없으면 넓은 쪽부터).
+        //   예전엔 일반 장을 다 깐 뒤 600 장을 찾아 바꿔서, 일반 장이 300~580 조각으로 깔리면 「오븐장을 넣을 600 하부장 자리가 없어 뺐습니다」
+        //   (사용자 2026-12-04 「장 배치할때 일반 장들 보다는 싱크장, 조리장, 오븐장, 식기세척기 등은 꼭 넣도록해」)
+        //   식기세척기(싱크 옆)가 먼저 — 이미 식기세척기를 뺐으면 미리 잡지 않고 뒤에서(식기세척기 다음) 남는 600 을 찾는다
+        //   싱크 줄을 아직 안 지었으면(이 줄이 먼저) 식기세척기 자리를 모르니 미리 잡지 않는다
+        if (mods('oven') && W('oven').includes(600) && !warnings.some((w) => /식기세척기장을 뺐/.test(w)) && (!st.dish || ri >= v.sinkRun)) {
+          const hs = segs.find(([s0, s1]) => c >= s0 && c <= s1);
+          const away = sink ? Math.sign(c - sink.c) || 1 : 0;
+          const sides = away ? [away] : hs && hs[1] - c >= c - hs[0] ? [1, -1] : [-1, 1];
+          for (const sd of sides) {
+            const oc = c + sd * (hw / 2 + 300), o0 = oc - 300, o1 = oc + 300;
+            if (!hs || o0 < hs[0] || o1 > hs[1]) continue;
+            if (fixed.some((f) => f.tag !== 'hob' && f.c + f.w / 2 > o0 && f.c - f.w / 2 < o1)) continue;
+            const g = sd > 0 ? hs[1] - o1 : o0 - hs[0];   // 오븐 바깥쪽 남는 틈 — 휠라(150 이하) 또는 장(300 이상)
+            if (g > 150 && g < 300) continue;
+            fixed.push({ key: 'oven', w: 600, c: oc, tag: undefined });
+            break;
+          }
+        }
       }
       // 구간 밖으로 나간 자리(벽 끝 너머 · 문 자리)는 가장 가까운 구간 안으로 당긴다
       for (const f of fixed) {
@@ -1039,9 +1064,47 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     return items.filter((x) => x.level === 'base' && !x.tag && x.w === 600 && /^(cook1|cook2|drawer2)$/.test(x.key))
       .sort((a2, b2) => Number(touching(b2, anchor)) - Number(touching(a2, anchor)) || dist(a2) - dist(b2))[0];
   };
+  // 600 하부장이 없으면 일반 하부장(조리장 · 서랍장 · 휠라 — 꼬리표 없는 것) 맞닿은 묶음을 600 + 나머지로 다시 나눠 자리를 만든다.
+  //   필수 장(싱크 · 쿡탑 · 오븐 · 식기세척기)이 일반 장보다 먼저(사용자 2026-12-04 「장 배치할때 일반 장들 보다는 싱크장, 조리장, 오븐장, 식기세척기 등은 꼭 넣도록해」).
+  //   예전엔 일반 장이 450 · 800 · 900 처럼 600 이 아닌 폭으로 깔리면 「오븐장을 넣을 600 하부장 자리가 없어 뺐습니다」로 빠졌다
+  const carve600 = (anchor: Item): Item | undefined => {
+    const gen = (x: Item) => x.level === 'base' && !x.tag && x.wall != null && /^(cook1|cook2|drawer2|drawer3|bfill50|bfill75)$/.test(x.key);
+    const m0 = midOf(anchor);
+    let best: { run: Item[]; atEnd: boolean; score: number } | null = null;
+    for (const f of [...new Set(items.map((x) => x.frame))]) {
+      const row = items.filter((x) => x.frame === f && gen(x)).sort((a2, b2) => a2.t - b2.t);
+      for (let i = 0; i < row.length;) {
+        const run = [row[i]];
+        while (i + run.length < row.length && near(run[run.length - 1].t + run[run.length - 1].w, row[i + run.length].t)) run.push(row[i + run.length]);
+        i += run.length;
+        const t0 = run[0].t, T = run[run.length - 1].t + run[run.length - 1].w - t0;
+        // 남는 폭은 장(300 이상)으로만 — 장 사이 휠라 조각이 생기면 안 된다(휠라는 벽 끝에만).
+        //   묶음이 벽 끝에 닿아 있으면 150 이하 나머지는 그 벽 쪽 휠라로(600 은 반대쪽 끝)
+        if (T < 600) continue;
+        const rem = T - 600, wallS = t0 <= 1, wallE = t0 + T >= wallLength(d.room, run[0].wall!) - 1;
+        const cabsOk = !fillGap(rem, baseOpts, baseMax).some((w) => w < 300);
+        const ends = cabsOk ? [false, true] : rem <= 150 ? [...(wallE ? [false] : []), ...(wallS ? [true] : [])] : [];
+        for (const atEnd of ends) {
+          const c = P(f, atEnd ? t0 + T - 300 : t0 + 300, 300);
+          const touch = f === anchor.frame && (atEnd ? near(t0 + T, anchor.t) : near(t0, anchor.t + anchor.w));
+          const score = (touch ? 0 : 1e6) + Math.hypot(c[0] - m0[0], c[1] - m0[1]);
+          if (!best || score < best.score) best = { run, atEnd, score };
+        }
+      }
+    }
+    if (!best) return undefined;
+    const { run, atEnd } = best, t0 = run[0].t, T = run[run.length - 1].t + run[run.length - 1].w - t0, f = run[0].frame, wall = run[0].wall;
+    for (const x of run) items.splice(items.indexOf(x), 1);
+    const rest = fillGap(T - 600, baseOpts, baseMax);
+    const six: Item = { key: 'cook1', level: 'base', frame: f, t: atEnd ? t0 + T - 600 : t0, w: 600, wall };
+    let cur = atEnd ? t0 : t0 + 600, idx = 0;
+    const others = rest.map((w): Item => { const it: Item = { key: pickBase(w, idx++), level: 'base', frame: f, t: cur, w, wall }; cur += w; return it; });
+    items.push(six, ...others);
+    return six;
+  };
   const sinkIt = items.find((x) => x.tag === 'sink');
   if (st.dish && sinkIt && !items.some((x) => x.tag === 'dish') && mods('dish')) {
-    const dw = near600(sinkIt);
+    const dw = near600(sinkIt) ?? carve600(sinkIt);
     if (dw) {
       dw.key = 'dish'; dw.tag = 'dish'; dw.ov = undefined;
       for (let i = warnings.length - 1; i >= 0; i--) if (/식기세척기장을 뺐습니다/.test(warnings[i])) warnings.splice(i, 1);
@@ -1049,8 +1112,10 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     }
   }
   const hobOv = items.find((x) => x.tag === 'hob');
-  if (hobOv && mods('oven') && W('oven').includes(600)) {
-    const ov = near600(hobOv);
+  const ovenSet = items.find((x) => x.key === 'oven');
+  if (ovenSet && hobOv) reasons.push(touching(ovenSet, hobOv) ? '빌트인 오븐장 — 쿡탑 바로 옆' : '빌트인 오븐장 — 쿡탑 가까이');
+  if (!ovenSet && hobOv && mods('oven') && W('oven').includes(600)) {
+    const ov = near600(hobOv) ?? carve600(hobOv);
     if (ov) { ov.key = 'oven'; ov.ov = undefined; reasons.push(touching(ov, hobOv) ? '빌트인 오븐장 — 쿡탑 바로 옆' : '빌트인 오븐장 — 쿡탑 옆엔 자리가 없어 가장 가까운 하부장 자리에'); }
     else warnings.push('오븐장을 넣을 600 하부장 자리가 없어 뺐습니다');
   }
@@ -1368,6 +1433,24 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
     const imk = (w: number): Item => ({ key: 'bfill50', level: 'base', frame: f, t: 0, w, tag: 'island' });
     for (const fr of twoSided ? [f, bf] : [f]) for (const g of runsOf((x) => x.frame === fr && x.level === 'base' && x.tag !== 'ep' && x.tag !== 'fix' && !/^corner/.test(x.key))) endFill(g, false, false, imk);
     for (const x of items) if (x.frame === f && (x.tag === 'sink' || x.tag === 'hob')) { const q = P(f, x.t + x.w / 2, BASE_D / 2); if (x.tag === 'sink') sinkP = q; else hobP = q; }
+    // 싱크 · 쿡탑을 아일랜드에 둔 경우 — 벽 줄 단계에선 싱크 · 쿡탑이 아직 없어 식기세척기 · 오븐을 붙이지 못했다.
+    //   섬에 자리가 없으면 가장 가까운 벽 줄 하부장 자리로(일반 장을 600 + 나머지로 나눠서라도 — 사용자 2026-12-04 「싱크장, 조리장, 오븐장, 식기세척기 등은 꼭 넣도록해」)
+    {
+      const iSink = items.find((x) => x.tag === 'sink' && x.frame === f), iHob = items.find((x) => x.tag === 'hob' && x.frame === f);
+      if (iSink && st.dish && mods('dish') && !items.some((x) => x.tag === 'dish')) {
+        const dw = near600(iSink) ?? carve600(iSink);
+        if (dw) {
+          dw.key = 'dish'; dw.tag = 'dish'; dw.ov = undefined;
+          for (let k = warnings.length - 1; k >= 0; k--) if (/식기세척기장을 뺐습니다/.test(warnings[k])) warnings.splice(k, 1);
+          reasons.push('식기세척기장 — 아일랜드엔 자리가 없어 가장 가까운 벽 줄 하부장 자리에');
+        }
+      }
+      if (iHob && mods('oven') && W('oven').includes(600) && !items.some((x) => x.key === 'oven')) {
+        const ov = near600(iHob) ?? carve600(iHob);
+        if (ov) { ov.key = 'oven'; ov.ov = undefined; reasons.push('빌트인 오븐장 — 아일랜드엔 자리가 없어 가장 가까운 벽 줄 하부장 자리에'); }
+        else warnings.push('오븐장을 넣을 600 하부장 자리가 없어 뺐습니다');
+      }
+    }
     const z0 = twoSided ? -COUNTER_D : -(20 + cfg.over);
     const cGap = island.cornerIn ? 0 : COUNTER_D - BASE_D;   // 코너장이 아일랜드 쪽이면 상판이 벽까지
     counters.push({ frame: f, t0: attEnd === 0 ? cGap : 0, t1: attEnd === 1 ? len - cGap : len, z0, z1: COUNTER_D, island: true });
@@ -1501,7 +1584,8 @@ function orderWalls(ws: WallId[]): WallId[] {
 export function autoPlan(d0: Design, cat: KitchenCatalog, series: Series, max = 4): Candidate[] {
   // 장은 mm 정수로만 — 설계 값(방 크기 · 싱크/쿡탑 자리 · 개구부)에 소수점이 섞이면 그 값을 물려받아 1117.5 같은 폭이 나왔다(사용자 2026-11-19 「장은 소수점으로 설계되면 안돼」).
   //   받은 설계는 건드리지 않고 정수로 고친 사본으로 배치한다
-  let d = roundDesign({ ...d0, room: { ...d0.room }, openings: d0.openings.map((o) => ({ ...o })), ...(d0.fix ? { fix: { ...d0.fix } } : {}), ...(d0.runLen ? { runLen: JSON.parse(JSON.stringify(d0.runLen)) } : {}) });
+  // 주방 실내 벽 창(flex)은 낮은 창으로 보고 배치 — 장이 앞에 놓이면 낮은 창, 아니면 바닥 창(kitchenWindows, 사용자 2026-12-04)
+  let d = roundDesign({ ...d0, room: { ...d0.room }, openings: flexLow(d0.openings), ...(d0.fix ? { fix: { ...d0.fix } } : {}), ...(d0.runLen ? { runLen: JSON.parse(JSON.stringify(d0.runLen)) } : {}) });
   // 아일랜드를 끄면 아일랜드에 둔 싱크 · 식세 · 쿡탑 자리는 자동(벽 줄)으로
   if (!d.island && d.fix && Object.values(d.fix).some((v) => v?.island)) d = { ...d, fix: Object.fromEntries(Object.entries(d.fix).filter(([, v]) => !v?.island)) };
   let out = collect(d, cat, series, true);
@@ -1514,6 +1598,19 @@ export function autoPlan(d0: Design, cat: KitchenCatalog, series: Series, max = 
   }
   // 도면 상판 길이(runLen)로는 정한 자리(싱크 · 쿡탑)가 안 들어가면 — 길이를 풀고 자리를 지킨다. 도면 상판은 실제 장(깊이 600)보다 얕게(400) 그려져
   //   구석장까지 넣으면 모자랐다(t3: 오른쪽 상판 1,642 에 구석장 + 싱크). 자리를 버리는 것보다 줄을 늘리는 쪽이 도면에 가깝다(사용자 2026-11-18)
+  //   먼저 싱크 · 쿡탑이 든 벽 줄만 300 씩 늘려 본다(벽 끝까지) — 다른 벽 줄까지 다 풀면 도면에서 비워 둔 창 앞 · 벽 끝에도 장이 찼다
+  //   (nine1: 구석 설비 칸을 코너장 자리로 넣자 오른쪽 줄 2,260 에 코너장 + 쿡탑 + 반도형이 140 모자라, 위 줄까지 벽 끝으로 늘어 창 앞을 막음 — 사용자 2026-12-04)
+  if (!out.length && d.fix && Object.keys(d.fix).length && d.runLen && Object.keys(d.runLen).length) {
+    const fw = [...new Set(Object.values(d.fix).filter((v) => v && !v.island).map((v) => v!.wall))].filter((w) => d.runLen?.[w]?.len);
+    for (let add = 300; !out.length && fw.length && add <= 3000; add += 300) {
+      const rl = JSON.parse(JSON.stringify(d.runLen)) as NonNullable<Design['runLen']>;
+      let grew = false;
+      for (const w of fw) { const [lo, hi] = cabSpan(d, w), full = hi - lo; if (rl[w]!.len < full) { rl[w]!.len = Math.min(full, rl[w]!.len + add); grew = true; } }
+      if (!grew) break;
+      out = collect({ ...d, runLen: rl }, cat, series, true);
+      for (const c of out) c.warnings.unshift(`도면 상판 길이로는 싱크 · 쿡탑이 도면 자리에 안 들어가 그 벽 장 줄을 ${add}mm 늘렸습니다`);
+    }
+  }
   if (!out.length && d.fix && Object.keys(d.fix).length && d.runLen && Object.keys(d.runLen).length) {
     out = collect({ ...d, runLen: undefined }, cat, series, true);
     for (const c of out) c.warnings.unshift('도면 상판 길이로는 싱크 · 쿡탑이 도면 자리에 안 들어가 장 줄을 벽 끝까지 늘렸습니다');

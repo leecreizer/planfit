@@ -52,12 +52,22 @@ input { font: inherit; }
 .p-wall { fill: #575a5e; }
 /* 집 모드(도면에서 가져온 집) — 방 · 막힌 칸 · 문 · 창 · 방 이름 */
 .p-hroom { stroke: none; cursor: pointer; }
+/* 3D 카메라 자리 · 보는 방향(plan2d drawCam) — 천장 위에서 내려다보면 흐리게 */
+.p-cam { pointer-events: none; }
+.p-cam-fov { fill: rgba(255, 90, 40, .18); stroke: #ff5a28; }
+.p-cam-dir { stroke: #ff5a28; }
+.p-cam-dot { fill: #ff5a28; stroke: #fff; }
+.p-cam.above { opacity: .45; }
 /* 고른 공간 — 평면도에서 누른 방의 공간(「현재 공간만」 보기 대상) */
 .p-hroom.on { stroke: #2f6bff; stroke-width: 60; stroke-opacity: .85; fill-opacity: .9; }
 .p-hblock { stroke: #575a5e; stroke-width: 20; }
 .p-hgap { fill: #fff; }
 .p-hwin { stroke: #4f8fd6; stroke-width: 40; }
 .p-hdoor { stroke: #6b6f75; stroke-width: 20; fill: none; }
+/* 문 열리는 자리 색(사용자 2026-12-04 「영역을 색을 좀 추가해서 보여주면」) · 끄면 호도 숨김 · 미닫이 한 짝은 굵게 */
+.p-swingfill { fill: rgba(240, 138, 36, 0.22); stroke: none; pointer-events: none; }
+.p-hswing-off { display: none; }
+.p-hslide { stroke-width: 45; }
 .p-overlay { opacity: 0.45; mix-blend-mode: multiply; }
 .p-overlay.full { opacity: 1; mix-blend-mode: normal; }
 .plan-zoom #pz-ovl.on { background: #111; color: #fff; border-color: #111; }

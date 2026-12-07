@@ -1,0 +1,84 @@
+// 욕실 기구 자리 — 욕실마다 변기 · 세면대(넓으면 욕조 · 샤워 부스), 방 안 · 등은 벽 · 문 앞 비움 · 서로 안 겹침 · 도면에 그려진 자리대로.
+// 사용자 2026-12-04 「도어랑 욕조 세면대 변기 등 바스공간에 바스 상품을 설치해」
+// npx vite-node tools/probe-bath.ts
+import { readFileSync } from 'node:fs';
+import { fixBathsPx } from '../src/houseBathFix';
+import { bathMarksPx } from '../src/houseBathMarks';
+import { bathLayout, type BathFixture } from '../src/houseBathLayout';
+import { inside } from '../src/houseKitchen';
+import type { HouseInfo, P2 } from '../src/house';
+let n = 0, bad = 0;
+const ok = (c: boolean, m: string) => { n++; if (!c) { bad++; console.log('  ✗', m); } };
+type R = { x0: number; z0: number; x1: number; z1: number };
+const rectOf = (f: BathFixture): R => { const hx = Math.abs(f.n[0]) > 0.5 ? f.d / 2 : f.w / 2, hz = Math.abs(f.n[0]) > 0.5 ? f.w / 2 : f.d / 2; return { x0: f.c[0] - hx, x1: f.c[0] + hx, z0: f.c[1] - hz, z1: f.c[1] + hz }; };
+const hit = (a: R, b: R) => a.x0 < b.x1 - 1 && a.x1 > b.x0 + 1 && a.z0 < b.z1 - 1 && a.z1 > b.z0 + 1;
+/** 공통 검사 — 방 안(벽 절반 띄움) · 같은 방 기구끼리 안 겹침 · 문 앞 150 비움 */
+function common(h: HouseInfo, fx: BathFixture[], tag: string) {
+  const byId = new Map(h.walls.map((w) => [w.id, w]));
+  for (const f of fx) {
+    const r = h.rooms.find((q) => q.id === f.room)!, b = rectOf(f);
+    const pts: P2[] = [[b.x0 - 59, b.z0 - 59], [b.x1 + 59, b.z0 - 59], [b.x0 - 59, b.z1 + 59], [b.x1 + 59, b.z1 + 59], [f.c[0], f.c[1]]];
+    ok(pts.every((p) => inside(r.poly, p[0], p[1])), `${tag} ${f.room} ${f.kind} 방 밖 ${JSON.stringify(b)}`);
+    for (const g of fx) if (g !== f && g.room === f.room) ok(!hit(b, rectOf(g)), `${tag} ${f.room} ${f.kind} · ${g.kind} 겹침`);
+    for (const o of h.openings) {
+      if (o.kind !== 'door' && o.kind !== 'slide' && o.kind !== 'open') continue;
+      const w = byId.get(o.wall)!, L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), u = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L];
+      const a = [w.a[0] + u[0] * o.at, w.a[1] + u[1] * o.at], c = [a[0] + u[0] * o.w, a[1] + u[1] * o.w];
+      const z: R = { x0: Math.min(a[0], c[0]) - (u[0] ? 0 : 150), x1: Math.max(a[0], c[0]) + (u[0] ? 0 : 150), z0: Math.min(a[1], c[1]) - (u[1] ? 0 : 150), z1: Math.max(a[1], c[1]) + (u[1] ? 0 : 150) };
+      ok(!hit(b, z), `${tag} ${f.room} ${f.kind} 문 앞을 막음 (${o.id})`);
+    }
+  }
+}
+// ① 사용자 도면 — 보정한 욕실 4칸
+{
+  const dir = 'tools/fixtures', name = 'bath-plan';
+  const h0 = JSON.parse(readFileSync(`${dir}/${name}.json`, 'utf-8')) as HouseInfo;
+  const [w, hh] = readFileSync(`${dir}/${name}.size`, 'utf-8').trim().split(' ').map(Number);
+  const h = fixBathsPx({ w, h: hh, data: new Uint8ClampedArray(readFileSync(`${dir}/${name}.rgba`)) }, h0).house;
+  const fx = bathLayout(h);
+  const baths = h.rooms.filter((r) => r.kind === 'bath' && !r.blocked);
+  ok(baths.length === 4, `욕실 ${baths.length}칸`);
+  for (const r of baths) {
+    const mine = fx.filter((f) => f.room === r.id).map((f) => f.kind);
+    console.log(`  ${r.id} ${r.name} → ${mine.join(' · ')}`);
+    ok(mine.includes('toilet') && mine.includes('basin'), `${r.id} 변기 · 세면대 ${mine}`);
+  }
+  ok(fx.some((f) => f.room === 'u5' && f.kind === 'tub'), '부부욕실(5.8㎡)에 욕조 없음');
+  ok(fx.some((f) => f.room === 'u13' && (f.kind === 'shower' || f.kind === 'tub')), '위 침실 욕실(2.5㎡)에 샤워 · 욕조 없음');
+  common(h, fx, '도면');
+}
+// ③ 도면에 그려진 기구 자리(houseBathMarks) — 사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어 수정해」: 오른쪽 욕실은 세면대 위 벽 · 변기 아래 벽 · 오른쪽 날개는 샤워 부스
+{
+  const dir = 'tools/fixtures', name = 'bath-plan';
+  const h0 = JSON.parse(readFileSync(`${dir}/${name}.json`, 'utf-8')) as HouseInfo;
+  const [w, hh] = readFileSync(`${dir}/${name}.size`, 'utf-8').trim().split(' ').map(Number);
+  const px = { w, h: hh, data: new Uint8ClampedArray(readFileSync(`${dir}/${name}.rgba`)) };
+  const h1 = fixBathsPx(px, h0).house, marks = bathMarksPx(px, h1), h = { ...h1, bathMarks: marks };
+  for (const r of h.rooms.filter((q) => q.kind === 'bath')) ok(marks.filter((m) => m.room === r.id && m.kind === 'toilet').length <= 1, `${r.id} 변기 표시 둘 이상`);
+  const fx = bathLayout(h), at = (room: string, kind: string) => fx.find((f) => f.room === room && f.kind === kind);
+  const same = (f: BathFixture | undefined, n: P2) => !!f && Math.abs(f.n[0] - n[0]) < 0.01 && Math.abs(f.n[1] - n[1]) < 0.01;
+  // 오른쪽 욕실(u23) — 날개 x 17,370 ~ 18,190 · z 6,530 ~ 7,580
+  ok(same(at('u23', 'basin'), [0, 1]), `u23 세면대 위 벽 아님 ${JSON.stringify(at('u23', 'basin'))}`);
+  ok(same(at('u23', 'toilet'), [0, -1]), `u23 변기 아래 벽 아님 ${JSON.stringify(at('u23', 'toilet'))}`);
+  const sh = at('u23', 'shower');
+  ok(!!sh && sh.c[0] > 17370 && sh.c[1] > 6530 && sh.w >= 900 && sh.d >= 700, `u23 샤워 부스가 날개를 채우지 않음 ${JSON.stringify(sh)}`);
+  // 작은 화장실(u4-wc0) — 변기 왼쪽 벽 · 세면대 오른쪽 벽
+  ok(same(at('u4-wc0', 'toilet'), [1, 0]) && same(at('u4-wc0', 'basin'), [-1, 0]), 'u4-wc0 변기 · 세면대 자리 뒤바뀜');
+  // 부부욕실(u5) — 욕조는 날개(x < 6,940)에 가로, 변기 위 벽, 2구 세면대 아래 벽
+  const tb = at('u5', 'tub');
+  ok(!!tb && tb.c[0] < 6940 && same(tb, [0, 1]), `u5 욕조가 날개에 가로로 놓이지 않음 ${JSON.stringify(tb)}`);
+  ok(same(at('u5', 'toilet'), [0, 1]) && same(at('u5', 'basin'), [0, -1]), 'u5 변기 · 세면대 자리');
+  console.log(`  도면 기구 표시 ${marks.length}개 → ${fx.filter((f) => ['u5', 'u23', 'u4-wc0'].includes(f.room)).map((f) => `${f.room} ${f.kind}`).join(' · ')}`);
+  common(h, fx, '도면 표시');
+}
+// ② 만든 방 — 2,400 × 1,700 욕실(문은 짧은 벽), 2,000 × 1,400, 1,000 × 1,200 작은 화장실
+for (const [W, D, need] of [[2400, 1700, ['toilet', 'basin', 'tub|shower']], [2000, 1400, ['toilet', 'basin']], [1000, 1200, ['toilet']]] as const) {
+  const p: P2[] = [[0, 0], [W, 0], [W, D], [0, D]];
+  const walls = p.map((a, i) => ({ id: `w${i}`, a, b: p[(i + 1) % 4], t: 120 }));
+  const h = { v: 1, scale: 20, img: { w: 1, h: 1 }, walls, openings: [{ id: 'd0', wall: 'w3', at: (D - 700) / 2, w: 700, kind: 'door' as const }], rooms: [{ id: 'b', name: '욕실', kind: 'bath' as const, poly: p }], marks: { counter: [] }, notes: [] } as HouseInfo;
+  const fx = bathLayout(h), kinds = fx.map((f) => f.kind);
+  console.log(`  ${W} × ${D} → ${kinds.join(' · ')}`);
+  for (const k of need) ok(k.split('|').some((q) => kinds.includes(q as BathFixture['kind'])), `${W} × ${D} ${k} 없음 (${kinds})`);
+  common(h, fx, `${W}×${D}`);
+}
+console.log(`욕실 기구 자리 ${n} · 어긋남 ${bad}`);

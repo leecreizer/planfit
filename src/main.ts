@@ -2,14 +2,21 @@
 import { devact, devlog, recentActs } from './devlog';
 import { startPerfLog } from './perfLog';   // 개발 서버 기록(오류 · 3D 상태) — 다른 모듈보다 먼저
 import { houseAround } from './houseScene';
+import { doorKitReady, doorKitMissed } from './houseDoorKit';
 import { HouseEditView } from './houseEditor';
 import { readPlanFile, startPlanRead } from './planUpload';
 import { mergeMarks, pixelsOfUrl, readBathsImage, readKitchenImage, readKitchenPx, readShaftsImage } from './houseRead';
 import { playBuild3d, previewBuild3d, type BuildStage } from './buildAnim';
 import { disposeTree } from './dispose';
 import { guessHouseImage } from './houseGuess';
+import { fixBathsPx } from './houseBathFix';
+import { bathMarksPx } from './houseBathMarks';
+import { standardDoors } from './houseDoors';
+import { setSwingMarks } from './houseDoorModels';
+import { fitKitchenWindows } from './kitchenWindows';
+import { houseBath, styleBathDoors, bathModelsReady, bathModelsMissed } from './houseBath';
 import { houseDevices } from './houseDevices';
-import { houseWardrobes, setWardrobeOpen } from './houseWardrobe';
+import { houseWardrobes, setWardrobeOpen, wardFootprints } from './houseWardrobe';
 import { initWardUi, pickWardPart, renderWardPanel, unpickWard, wardPrompt, WARD_EXAMPLES } from './houseWardUi';
 import { houseLampFx } from './houseLights';
 import { isSubKitchenMarks, kitchenOf, kitchenRoomOf, kitchenHouse, marksIn, subKitchenCandidates, subKitchenOf, subKitchenRooms } from './houseKitchen';
@@ -28,11 +35,11 @@ import { INLET_INFO, MEP_ASSUME, SYS_COLOR, SYS_LABEL, SYS_LIST, mepAim, mepOf, 
 import { buildMep3d } from './mep3d';
 import {
   FIX_LABEL, FRIDGE_COLORS, ISLAND_LIMITS, ISLAND_STYLES, SPLASH_DEFAULT, LIVING_LIMITS, OPENING_INFO, livingOf, nextWall, prevWall, viewWalls, wallName, clampOpening, nearestWall, wallFrame, loadDesign, anyWallName, isKitchenWall, nearestAnyWall, wallLine, wallRun, wallPoint, newId, type AnyWall, type InletKey, newOpening, saveDesign as storeDesign, wallLength, wallpaperOf,
-  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, houseSurfDefaults, defaultDesign, HOUSE_GRAY_TILE, HOUSE_WHITE_TILE, type LampPos,
+  CLEAR_DEFAULT, CLEAR_LABEL, CLEAR_LIMITS, clearOf, cabSpan, lampSpot, setCeilObs, LAMP_COUNT, type MmRect, houseSurfDefaults, defaultDesign, HOUSE_GRAY_TILE, HOUSE_WHITE_TILE, type LampPos,
   type Clearance, type Design, type FixKey, type LayoutKind, type Opening, type OpeningKind, type StyleKind, type WallId, type WallSpace, type IslandStyle, type SplashCfg,
 } from './plan';
 import { buildRoom, liveOpening } from './room3d';
-import { CEILING_LIGHTS, OUTDOOR, QUALITY_TIERS, Stage, WINDOW_MODES, type CeilingLight, type WindowMode, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind, type ViewLook } from './scene';
+import { CEILING_LIGHTS, LIGHT_ANGLE_MAX, LIGHT_RANGE_MAX, OUTDOOR, QUALITY_TIERS, Stage, WINDOW_MODES, type CeilingLight, type WindowMode, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind, type ViewLook } from './scene';
 import { POST_DEFAULTS, type PostSettings } from './render/raster';
 import * as THREE from 'three';
 import { applyPrompt } from './prompt';
@@ -244,6 +251,23 @@ startPerfLog(stage as unknown as Parameters<typeof startPerfLog>[0]);   // 성�
 }
 stage.getDesign = () => d;
 const plan = new PlanView($('#plan'));
+// 평면도에 3D 카메라 자리 · 보는 방향 — 시점이 바뀔 때만 고친다(사용자 2026-12-04 「평면도에 현재 카메라 위치를 표기해 보는 방향도」).
+//   3D 는 m, 평면도는 mm(같은 축). 거의 수직으로 내려다보면 화면 위쪽이 가리키는 방향
+{
+  let key = '';
+  const fwd = new THREE.Vector3(), up = new THREE.Vector3();
+  const tick = () => {
+    const c = stage.camera;
+    c.getWorldDirection(fwd);
+    if (Math.hypot(fwd.x, fwd.z) < 0.05) { up.set(0, 1, 0).applyQuaternion(c.quaternion); fwd.set(up.x, 0, up.z); }
+    const yaw = Math.atan2(fwd.z, fwd.x) * 180 / Math.PI, hfov = 2 * Math.atan(Math.tan(c.fov * Math.PI / 360) * c.aspect) * 180 / Math.PI;
+    const inside = c.position.y < d.room.h / 1000;
+    const k = `${c.position.x.toFixed(3)},${c.position.z.toFixed(3)},${yaw.toFixed(1)},${hfov.toFixed(1)},${inside}`;
+    if (k !== key) { key = k; plan.setCamera(c.position.x * 1000, c.position.z * 1000, yaw, hfov, inside); }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
 
 /* ───────── 상태 표시 ───────── */
 const status = $('#status');
@@ -252,14 +276,57 @@ const say = (t: string | null) => { status.hidden = !t; if (t) status.textConten
 /* ───────── 방 · 부엌 다시 만들기 ───────── */
 /** 도면 불러오는 중 — 새로 만든 방 · 부엌 묶음을 숨긴 채 장면에 올린다(완성된 장면이 먼저 보였다가 사라지지 않게). buildAnim 이 드러낸다 */
 let buildHide = false;
+/* ───────── 천장 장애물 — 큰 물건(윗면 1.8m 이상)을 조명 · 에어컨 · 환기구가 피한다(plan ceilObs)
+ *  사용자 2026-12-04 「라이트나 에어컨 등의 위치가 장들과 겹치치 않게해」 · 「키큰 장과 같은 커다란 물건들이 추가되면 일정 거리 떨어져서 배치되어야하고 조명 배치 구조를 다시해」 ───────── */
+/** 붙박이장 자리(엔진 mm) — 장을 받아 짓기 전에도 자리 계산(wardSpots)으로 바로 안다. 깊이 650, 자리 가로 전부 */
+function wardObsRects(): MmRect[] {
+  const at = d.houseAt;
+  if (!at) return [];
+  return wardFootprints(d).map((ps) => {
+    const xs = ps.map((p) => p[0] - at.x), zs = ps.map((p) => p[1] - at.z);
+    return { x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) };
+  });
+}
+/** 부엌 큰 물건(엔진 mm) — 지은 부엌(본 부엌 + 다른 방 부엌)의 메쉬 중 윗면이 1.8m 이상인 것의 바닥 자리. 식탁 · 벽 마감(타일)은 뺀다(펜던트 · 벽면이라) */
+function kitObsRects(k: THREE.Object3D): MmRect[] {
+  const out: MmRect[] = [], box = new THREE.Box3();
+  k.updateMatrixWorld(true);
+  const walk = (o: THREE.Object3D) => {
+    if (!o.visible || o.name === 'dining' || o.name === 'splash') return;
+    const m = o as THREE.Mesh;
+    if (m.isMesh) { box.setFromObject(m); if (!box.isEmpty() && box.max.y >= 1.8) out.push({ x0: box.min.x * 1000, z0: box.min.z * 1000, x1: box.max.x * 1000, z1: box.max.z * 1000 }); }
+    for (const c of o.children) walk(c);
+  };
+  walk(k);
+  return out;
+}
+/** 큰 물건이 바뀌었으면 집 조명 등기구 · 설비(에어컨 · 환기구) · 부엌 조명 기본 자리를 다시 — 방 전체는 다시 짓지 않는다. 라이트맵은 다시 굽는다 */
+function refreshCeilFx() {
+  const g = stage.room?.group;
+  if (!g) return;
+  for (const n of ['house-devices', 'house-lamps']) { const o = g.getObjectByName(n); if (o) { o.removeFromParent(); disposeTree(o); } }
+  const hd = houseDevices(d, () => stage.invalidate(true));
+  if (hd) g.add(hd);
+  const hl = houseLampFx(d);
+  if (hl) g.add(hl);
+  for (let i = 0; i < LAMP_COUNT; i++) stage.setLamp(i, lampSpot(d, i));
+  stage.lampDone();
+  plan.render(d, current);
+  renderMep();
+  devlog('ceil-obs', { ward: wardObsRects().length });
+}
+
 function rebuildRoom() {
+  setCeilObs('ward', wardObsRects());   // 방 설비 · 조명을 짓기 전에 붙박이장 자리부터
   const floor = cat.floors.find((x: { id: string }) => x.id === d.floor);
   // 벽지 — 벽마다 → 공간별 → 전체
   const wallOf = (sp: WallSpace, k: string) => cat.walls.find((x: { id: string }) => x.id === wallpaperOf(d, sp, k));
   const ro = buildRoom(d, { floor, wallOf }, BASE);
   const fl = (id: string) => cat.floors.find((x: { id: string }) => x.id === id);
   const hg = houseAround(d, { floor, wallOf, tileFloor: HOUSE_GRAY_TILE, tileWall: HOUSE_WHITE_TILE, terraceFloor: HOUSE_GRAY_TILE }, BASE);           // 집 모드 — 부엌 둘레 집(도면 읽기 결과) · 방 바닥 마루 · 벽 벽지
-  if (hg) ro.group.add(hg);
+  if (hg) { ro.group.add(hg); styleBathDoors(hg, d); }               // 욕실 문 — 흰 욕실문 + 통풍 갤러리 · 대리석 문턱
+  const hb = houseBath(d);             // 욕실 기구(욕조 · 샤워 부스 · 변기 · 세면대 + 거울장) — 자리는 houseBathLayout
+  if (hb) ro.group.add(hb);
   const hd = houseDevices(d, () => stage.invalidate(true));          // 집 전체 설비의 실물 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)
   if (hd) ro.group.add(hd);
   const hw = houseWardrobes(d, () => { paintDoors(); stage.reprobe(); stage.invalidate(true); });        // 방 붙박이장(침실 · 드레스룸마다) — 붙박이장 플래너의 장을 그대로(벽은 자동)
@@ -271,6 +338,16 @@ function rebuildRoom() {
   if (buildHide) ro.group.visible = false;   // 도면 불러오는 중 — 3D 생성 애니메이션이 드러낸다
   plan.render(d, current);
 }
+// 여닫이 방문 부품 모델(블렌더)이 집을 처음 지은 뒤에 왔으면 한 번 더 짓는다 — 그 전엔 도면 읽기의 상자 문
+void doorKitReady.then((ok) => { if (ok && doorKitMissed() && d.house) rebuildRoom(); });
+// 욕실 상품 모델(홈뷰)도 — 처음 지을 때 아직이었으면 한 번 더
+void bathModelsReady.then((ok) => { if (ok && bathModelsMissed() && d.house) rebuildRoom(); });
+// 욕실 기구 표시가 생기기 전에 불러온 집 — 저장된 도면 그림에서 한 번 읽어 넣고 다시 짓는다(사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어」)
+if (d.house && d.houseImg && !d.house.render && !d.house.bathMarks && d.house.rooms.some((r) => r.kind === 'bath')) void pixelsOfUrl(d.houseImg).then((px) => {
+  if (!px || !d.house || d.house.bathMarks) return;
+  d.house = { ...d.house, bathMarks: bathMarksPx(px, d.house) };
+  storeDesign(d); rebuildRoom();
+});
 const FOLD_KEYS = new Set(['cafeTall', 'foldTall']);
 let doorsT = 0, doorsTo = 0, doorsAt = 0;
 /** 골라서 연 것 — 부엌 장(Item) · 붙박이장('w:방id'). 전부 열기(doorsT)와 둘 중 큰 쪽만큼 열린다 */
@@ -422,6 +499,7 @@ async function rebuildKitchen() {
   stage.setKitchen(k.group);
   if (buildHide) k.group.visible = false;
   lastKitchen = k;
+  if (setCeilObs('kit', kitObsRects(k.group))) refreshCeilFx();   // 키큰장 · 상부장 · 냉장고 · 후드가 바뀌었으면 조명 · 설비 자리를 다시
   paintDoors();
   islLive = null;
   islBuilt = current.island ? { x: current.island.cx, z: current.island.cz, rot: current.island.rot } : null;
@@ -465,6 +543,9 @@ function replan(keep = true, build = true) {
   if (current && d.layout !== 'walls') d.walls = current.walls;
   // 장에 붙어 자리가 맞춰진 아일랜드는 그 자리를 기억 (다음 끌기의 시작점)
   if (build && current?.island && d.islandCfg.pos) d.islandCfg.pos = { x: Math.round(current.island.cx), z: Math.round(current.island.cz), rot: current.island.rot };
+  // 주방 실내 벽 창 — 고른 안의 장이 앞에 놓이면 낮은 창, 아니면 바닥 창(사용자 2026-12-04). 창이 바뀌면 방(벽 구멍 · 집 3D)을 다시
+  //   build=false(처음 열 때)는 건드리지 않는다 — 저장된 설계와 달라지면 저장된 배치안(직접 고친 장)을 못 쓴다
+  if (build && fitKitchenWindows(d, current)) rebuildRoom();
   renderCands();
   renderRunLen();
   plan.render(d, current);
@@ -1686,6 +1767,7 @@ $('#cands').addEventListener('click', (e) => {
   if (preview) endPreview(false, false);
   current = cands.find((c) => c.id === b.dataset.cand) ?? current;
   if (current && d.layout !== 'walls') d.walls = current.walls;
+  if (fitKitchenWindows(d, current)) rebuildRoom();
   renderCands(); plan.render(d, current); void rebuildKitchen();
 });
 $('#ai-run').addEventListener('click', () => replan(false));
@@ -3393,9 +3475,13 @@ const sliders: Slider[] = [
   { id: '#sun-k', get: () => stage.sunCfg.kelvin, set: (v) => stage.setSun({ kelvin: v }) },
   { id: '#sky', get: () => stage.roomCfg.sky, set: (v) => stage.setRoomLight({ sky: v }) },
   { id: '#win', get: () => stage.roomCfg.win ?? 1, set: (v) => stage.setRoomLight({ win: v }) },
+  { id: '#win-range', get: () => stage.roomCfg.winRange ?? LIGHT_RANGE_MAX, set: (v) => stage.setRoomLight({ winRange: v }) },
+  { id: '#win-angle', get: () => stage.roomCfg.winAngle ?? LIGHT_ANGLE_MAX, set: (v) => stage.setRoomLight({ winAngle: v }) },
   { id: '#sh-str', get: () => stage.shadowCfg.strength, set: (v) => stage.setShadow({ strength: v }) },
   { id: '#sh-soft', get: () => stage.shadowCfg.soft, set: (v) => stage.setShadow({ soft: v }) },
   { id: '#lamp-main', get: () => stage.roomCfg.lampMain ?? stage.roomCfg.lamp, set: (v) => stage.setRoomLight({ lampMain: v }) },
+  { id: '#main-range', get: () => stage.roomCfg.mainRange ?? LIGHT_RANGE_MAX, set: (v) => stage.setRoomLight({ mainRange: v }) },
+  { id: '#main-angle', get: () => stage.roomCfg.mainAngle ?? LIGHT_ANGLE_MAX, set: (v) => stage.setRoomLight({ mainAngle: v }) },
   { id: '#lamp', get: () => stage.roomCfg.lamp, set: (v) => stage.setRoomLight({ lamp: v }) },
   { id: '#kelvin', get: () => stage.roomCfg.kelvin, set: (v) => stage.setRoomLight({ kelvin: v }) },
   { id: '#kelvin-down', get: () => stage.roomCfg.kelvinDown ?? stage.roomCfg.kelvin, set: (v) => stage.setRoomLight({ kelvinDown: v }) },
@@ -3438,7 +3524,9 @@ document.querySelectorAll<HTMLElement>('[data-preset]').forEach((b) => b.addEven
   // 시간대 방위 = 창 바깥 쪽 자동 방위 + 그 시간대 돌림(기본 해 방위의 SUN_TURN 과 따로)
   stage.setSun({ ...sun, ...(turn != null ? { azimuth: stage.sunAuto + turn } : {}) });
   // 시간대 조명 세기는 메인 · 다운라이트 같이(나눠 둔 세기를 시간대가 한 값으로 맞춘다)
-  stage.setRoomLight({ ...p.room, ...(p.room.lamp != null ? { lampMain: p.room.lamp } : {}) }); syncSliders();
+  // 밤 — 해가 지면 실내 조명이 유일한 빛인데 천장 조명이 「없음」이면 세기를 올려도 안 보여 화면이 깜깜했다. 그때만 메인 조명을 켠다
+  const ceil = b.dataset.preset === 'night' && stage.roomCfg.ceiling === 'none' ? { ceiling: 'main' as const } : {};
+  stage.setRoomLight({ ...p.room, ...ceil, ...(p.room.lamp != null ? { lampMain: p.room.lamp } : {}) }); syncSliders();
 }));
 // 후처리 — 실시간 화면에만. 바꾸는 즉시 반영하고 이 브라우저에 기억한다(붙박이장 플래너와 같은 항목 중 부엌에 해당하는 것)
 type PostCtl =
@@ -3825,6 +3913,12 @@ $('#pz-edit').addEventListener('click', () => {
   if (vm.mepPlan) plan.mepSys = new Set(vm.mepPlan);
   $('#pz-mep').classList.toggle('on', plan.showMep);
   $('#pz-mep').addEventListener('click', () => { plan.showMep = !plan.showMep; vm.mepOn = plan.showMep; saveView(); $('#pz-mep').classList.toggle('on', plan.showMep); plan.render(d, current); });
+  // 문 열림 표시(평면도 열리는 자리 색 · 호, 3D 바닥 영역 · 호 · 미닫이 화살표) — 보기 설정에 기억. 사용자 2026-12-04 「안보고 싶으면 끌수 있게도해」
+  {
+    const vs = viewCfg as { swingOff?: boolean }, bs = $('#pz-swing'), apply = () => { const on = !vs.swingOff; plan.showSwing = on; bs.classList.toggle('on', on); setSwingMarks(stage.scene, on); };
+    apply();
+    bs.addEventListener('click', () => { vs.swingOff = !vs.swingOff; saveView(); apply(); plan.render(d, current); stage.invalidate(true); });
+  }
   plan.onMepSys = (s) => { vm.mepPlan = [...s]; saveView(); };
   plan.onMepMove = moveMep;
   plan.onMepPick = pickMep;
@@ -4082,6 +4176,8 @@ async function applySnapshot(s: Snapshot, record: boolean) {
   fixThinFills();
   robotWant = robotsOf(current);
   if (current) { const i = cands.findIndex((c) => c.id === current!.id); if (i >= 0) cands[i] = current; else cands.unshift(current); }
+  // 배치안 없이 온 설계(도면 불러오기) — 첫 안(곧 지금 안이 된다)의 장 자리로 주방 실내 벽 창 높이를 먼저 정하고 방을 짓는다(kitchenWindows)
+  if (!s.plan && cands[0]) fitKitchenWindows(d, cands[0]);
   refreshPanels();
   rebuildRoom();
   renderCands(); renderRunLen(); plan.render(d, current);
@@ -4095,7 +4191,7 @@ async function applySnapshot(s: Snapshot, record: boolean) {
 /** pre — 부엌 쪽 그림 읽기를 이미 한 집(도면 읽기 작업자)이면 그 알림 글. 있으면 그림을 다시 읽지 않는다 */
 /** fresh — 지금 설계(붙박이장 고른 것 · 조명 · 식탁 자리 · 마감 · 가전 · 옮긴 설비 등)를 바탕으로 쓰지 않고 기본 설계에서 새로 만든다(「새로 생성」).
  *  기본(fresh 아님)은 예전처럼 지금 설계 위에 집만 바꿔 끼운다 — 그래서 같은 도면을 다시 불러와도 앞서 고른 것이 그대로 남았다(사용자 2026-11-30) */
-async function importHouse(h: HouseInfo, img?: string, pre?: string[], fresh = false): Promise<{ notes: string[]; error?: string; house?: HouseInfo }> {
+async function importHouse(h: HouseInfo, img?: string, pre?: string[], fresh = false, /** 도면 그림에서 막 읽은 집(도면 불러오기) — 문 폭을 표준으로. 도면 편집으로 고친 집은 그대로 */ fromPlan = false): Promise<{ notes: string[]; error?: string; house?: HouseInfo }> {
   // 도면 그림이 있으면 부엌을 그림에서 다시 읽는다(상판 줄 · 반도형 길이 · 싱크 · 쿡탑 · 냉장고 자리) — 도면 읽기 표시보다 우선, 못 찾은 것은 도면 읽기 것(houseRead)
   const readNotes: string[] = [];
   // AI 없이 — 이름 없는 방을 바닥 색으로, 주방 · 거실을 쿡탑 기호로 가린다(이미 이름 · 주방이 있으면 그대로)
@@ -4111,7 +4207,16 @@ async function importHouse(h: HouseInfo, img?: string, pre?: string[], fresh = f
     // 욕실 — 이름 없는 칸 가운데 하늘색 바닥(물 쓰는 공간). 욕실 환기구를 달고, 보일러 놓을 「연결 공간」 후보에서 뺀다
     const wet = new Set(await readBathsImage(h, img));
     if (wet.size) { h = { ...h, rooms: h.rooms.map((r) => (wet.has(r.id) ? { ...r, kind: 'bath' as const, name: '욕실' } : r)) }; readNotes.push(`바닥 색으로 욕실 ${wet.size}칸을 알아봤습니다`); }
+    // 욕실 인식 보정 — 거실 · 방에 섞인 화장실 떼기, 갈라진 욕실 조각 합치기(houseBathFix)
+    const bpx = await pixelsOfUrl(img);
+    const fx = bpx ? fixBathsPx(bpx, h) : null;
+    if (fx?.notes.length) { h = fx.house; readNotes.push(...fx.notes); }
+    // 욕실 기구 표시 — 그림에 그려진 변기 · 세면대 · 욕조 자리(houseBathLayout 이 그 자리에 놓는다)
+    const bm = bpx ? bathMarksPx(bpx, h) : [];
+    if (bm.length) h = { ...h, bathMarks: bm };
   }
+  // 문 폭 표준 — 도면 읽기는 벽이 끊긴 틈만 재서 문이 좁다(방문 900 · 욕실문 800 · 현관문 1,000 으로 넓히기만, houseDoors)
+  if (fromPlan) { const sd = standardDoors(h); if (sd.n) { h = sd.house; readNotes.push(`좁게 읽힌 문 ${sd.n}개를 표준 폭(방 900 · 욕실 800 · 현관 1,000mm)으로 넓혔습니다`); } }
   const r = kitchenOf(h, fresh ? defaultDesign() : JSON.parse(JSON.stringify(d)) as Design, { fromImage: readNotes.length > 0 });
   if ('error' in r) { say(r.error); setTimeout(() => say(null), 4000); return { notes: readNotes, error: r.error, house: h }; }   // house — 그림으로 방 종류까지 가린 집(주방 고르기 편집에 띄운다)
   r.notes.unshift(...readNotes);
@@ -4270,7 +4375,7 @@ async function loadPlanImage(f: Blob, fresh = false): Promise<{ notes: string[];
       const rd = await job.done;
       r = { house: rd.house, img: job.img, warnings: job.warnings }; preNotes = rd.notes;
     } else r = await readPlanFile(f, (s) => say(s), planAiOn());
-    const res = await importHouse(r.house, r.img, preNotes, fresh);
+    const res = await importHouse(r.house, r.img, preNotes, fresh, true);
     // 도면 읽기 결과를 개발 기록에 — 사용자 화면에서 「인식이 잘 안 된다」를 그림 없이도 짚을 수 있게(벽 · 방 수 · 방 종류 · 경고)
     devlog('plan-import', { file: (f as File).name ?? '', walls: r.house.walls.length, rooms: r.house.rooms.length, kinds: r.house.rooms.reduce((m: Record<string, number>, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {}), scale: r.house.scale, img: r.house.img, ok: !res.error, error: res.error, notes: [...r.warnings, ...res.notes].slice(0, 8) });
     if (pv && !res.error) await stage.precompile([stage.room?.group, stage.kitchen]);   // 본 장면 셰이더 미리 준비(미리 보기가 도는 동안)
@@ -4371,6 +4476,7 @@ function rebuildWardrobes(after?: () => void) {
   const g = stage.room?.group;
   if (!g) return;
   g.getObjectByName('house-wardrobes')?.removeFromParent();   // 장은 캐시가 공유로 쥐고 있다(houseWardrobe) — 놓지 않는다
+  if (setCeilObs('ward', wardObsRects())) refreshCeilFx();   // 장 자리가 바뀌었으면 그 방 조명 · 에어컨 · 환기구도
   const hw = houseWardrobes(d, () => { const o = wardSel && wardObj(wardSel); if (o) stage.highlight(o); paintDoors(); stage.reprobe(); stage.invalidate(true); after?.(); });
   if (hw) g.add(hw);
   stage.invalidate(true);
@@ -4383,6 +4489,8 @@ initWardUi({
   highlight: (o) => stage.highlight(o),
 });
 stage.onPickWardrobe = (rid, obj, point) => {
+  // 드레스룸 시스템장은 붙박이장 메뉴(칸 · 도어 · EP)가 없다 — 테두리만
+  if (wardObj(rid)?.userData.sysCloset) { pick(null); wardSel = null; setPanel('off'); stage.highlight(wardObj(rid)); return; }
   pick(null);
   wardSel = rid;
   setPanel('ward');

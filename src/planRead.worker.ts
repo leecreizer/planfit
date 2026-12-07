@@ -8,6 +8,10 @@ import type { HouseInfo } from './house';
 import { guessHousePx } from './houseGuess';
 import { mergeMarks, readBathsPx, readKitchenPx, readShaftsPx, type Px } from './houseRead';
 import { kitchenHouse, kitchenRoomOf } from './houseKitchen';
+import { fixBathsPx } from './houseBathFix';
+import { bathMarksPx } from './houseBathMarks';
+import { buildScaled } from './houseScale';
+import { withDoorStyles } from './houseDoorStyle';
 
 export type PlanIn = { id: number; op: 'scan'; px: Px; marks: boolean } | { id: number; op: 'build'; ai: AiLabels } | { id: number; op: 'preview' };
 export type PlanOut =
@@ -33,8 +37,9 @@ ctx.onmessage = (e) => {
     // 미리 보기 집 — AI 없이 만든 집(벽 · 문 · 창). AI 답을 기다리는 10초 남짓 동안 화면에 아무것도 없었다(사용자 2026-11-20
     //   「도면 불러오기하면 초반에 10초는 도면 읽는 중으로 뜨고 아무것도 안해」) — 그동안 이 집으로 벽부터 세운다. 부엌 쪽 읽기는 하지 않는다
     if (j.op === 'preview') { ctx.postMessage({ id: j.id, stage: 'preview', house: buildHouse(scan, { dims: [], texts: {}, boxes: {} }).house as unknown as HouseInfo }); return; }
-    const b = buildHouse(scan, j.ai);
-    let h = b.house as unknown as HouseInfo;
+    // 치수 없는 도면은 주방 상판 깊이(600mm)로 축척을 고쳐 다시 만든다(houseScale)
+    const b = withDoorStyles(buildScaled(scan, j.ai, px), px);   // + 문 종류(양여닫이 · 미닫이)
+    let h = b.house;
     ctx.postMessage({ id: j.id, stage: 'house', house: h, warnings: b.warnings });
     // 부엌 쪽 그림 읽기 — main importHouse 가 그림으로 하던 것과 같은 순서
     const notes: string[] = [];
@@ -46,6 +51,12 @@ ctx.onmessage = (e) => {
     if (sh.length) h = { ...h, shafts: sh };
     const wet = new Set(readBathsPx(px, h));
     if (wet.size) { h = { ...h, rooms: h.rooms.map((r) => (wet.has(r.id) ? { ...r, kind: 'bath' as const, name: '욕실' } : r)) }; notes.push(`바닥 색으로 욕실 ${wet.size}칸을 알아봤습니다`); }
+    // 욕실 인식 보정 — 거실 · 방에 섞인 화장실 떼기, 갈라진 욕실 조각 합치기(houseBathFix)
+    const fx = fixBathsPx(px, h);
+    if (fx.notes.length) { h = fx.house; notes.push(...fx.notes); }
+    // 욕실 기구 표시 — 그림에 그려진 변기 · 세면대 · 욕조 자리(houseBathMarks → houseBathLayout 이 그 자리에 놓는다)
+    const bm = bathMarksPx(px, h);
+    if (bm.length) h = { ...h, bathMarks: bm };
     ctx.postMessage({ id: j.id, stage: 'read', house: h, notes });
   } catch (err) {
     ctx.postMessage({ id: j.id, stage: 'error', error: String((err as Error)?.message ?? err) });

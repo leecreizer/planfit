@@ -2,10 +2,12 @@
 // 순서는 도면 생성기와 같다: 그림 처리(벽 · 눈금 · 글자 덩어리 · 흰 상자, scanPlan) → 번호 표시 그림(markImage) → AI 분류(치수 숫자 · 방 이름 · 상판 · 냉장고,
 // /api/ai 중계) → 집 정보(buildHouse). 코드는 전부 @floorplan 에서 가져온다(사본 없음 — 도면 생성기를 고치면 여기도 바뀐다).
 // 사용자 2026-11-18 「도면 업로드하면 도면생성기로 도면 생성해서 공간만든 곳에 부엌 배치」 · 「도면 생성기랑 합쳐야 된다는 얘기야」
-import { scanPlan, buildHouse } from '@floorplan/planread/index';
+import { scanPlan } from '@floorplan/planread/index';
 import { labelRequest, parseAiLabels, type AiLabels, type AiProvider } from '@floorplan/planread/ai';
 import { markImage } from '@floorplan/planread/mark';
 import type { HouseInfo } from './house';
+import { buildScaled } from './houseScale';
+import { withDoorStyles } from './houseDoorStyle';
 
 export interface PlanRead { house: HouseInfo; img: string; warnings: string[] }
 /** 작업자로 읽기 — raw = 그림 처리로 만든 집(벽 · 문 · 창 · 방, 바로 3D 로 세울 수 있다) · done = 부엌 쪽 그림 읽기(방 종류 · 주방 · 싱크 · 쿡탑 · 설비 공간 · 욕실)까지 끝난 집 */
@@ -83,8 +85,8 @@ export async function readPlanFile(file: Blob, step: (s: string) => void, useAi 
     if (fails.length) warnings.push(`AI 읽기 실패 — ${fails.join(' · ')}. 치수 숫자 · 방 이름 없이 만들었습니다. 도면 편집으로 고쳐 주세요`);
   }
   step('집 만드는 중');
-  const b = buildHouse(scan, ai);
-  return { house: b.house as unknown as HouseInfo, img, warnings: [...warnings, ...b.warnings] };
+  const b = withDoorStyles(buildScaled(scan, ai, px), px);   // 치수 없는 도면은 주방 상판 깊이(600mm)로 축척을 고쳐 다시 만든다(houseScale)
+  return { house: b.house, img, warnings: [...warnings, ...b.warnings] };
 }
 
 /** AI 로 도면 글자 읽기 — 번호 표시 그림을 차례로 모델에 보낸다. 실패 알림은 warnings 에 */

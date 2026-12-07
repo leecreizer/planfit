@@ -5,6 +5,7 @@
 // 벽 위 위치 t = 그 벽 시작점에서 진행 방향으로 잰 거리.
 
 import type { HouseInfo } from './house';
+import { layoutLamps, tierOf } from './lampLayout';
 
 export type WallId = 0 | 1 | 2 | 3;
 export const WALL_NAMES = ['뒷벽', '오른쪽 벽', '앞벽', '왼쪽 벽'] as const;
@@ -53,6 +54,10 @@ export interface Opening {
   door?: 'swing' | 'sliding' | 'folding';
   /** 추가 영역 — 개구부 왼쪽(t 줄어드는 쪽) · 오른쪽으로 장을 두지 않을 폭(mm). 문 자리와 같이 장 배치에서 뺀다(사용자 지시 2026-11-06) */
   padL?: number; padR?: number;
+  /** 집 도면에서 온 개구부 — 집 개구부 id(창 높이를 집 3D 와 같이 바꿀 때) */
+  hid?: string;
+  /** 장 따라 높이가 바뀌는 창 — 실내 벽 창. 장이 앞에 놓이면 낮은 창(창 아래 1000 · 높이 400), 아니면 바닥부터 드나드는 창(kitchenWindows) */
+  flex?: boolean;
 }
 
 export const OPENING_INFO: Record<OpeningKind, { label: string; w: number; h: number; sill: number; depth?: number; into?: number; minW: number; maxW: number; color: string }> = {
@@ -365,15 +370,64 @@ export function cabSpan(d: Design, w: WallId): [number, number] {
 export const LAMP_COUNT = 10;
 /** 조명 자리(방 안 mm) · 회전(도, 위에서 봐 three 회전 방향) · 기울기(도 — 다운라이트가 회전 방향으로 기울어 비춘다) */
 export interface LampPos { x: number; z: number; rot?: number; tilt?: number }
-/** i 번 조명 자리 — 옮긴 자리가 있으면 그 자리(방 안 · 벽에서 100 으로 당긴다), 없으면 기본: 0 = 방 가운데, 1~9 = 3×3 격자 칸 가운데(x 먼저).
+/* ───────── 천장 장애물 — 사용자 2026-12-04 「라이트나 에어컨 등의 위치가 장들과 겹치치 않게해」 · 「공간안에 키큰 장과 같은 커다란 물건들이 추가되면
+ *  일정 거리 떨어져서 배치되어야하고 조명 배치 구조를 다시해」 ───────── */
+/** 천장 가까이까지 닿는 큰 물건(윗면 1.8m 이상 — 키큰장 · 상부장 · 냉장고 · 후드 · 붙박이장)의 바닥 자리(엔진 좌표 mm).
+ *  아래장 · 아일랜드 · 식탁은 넣지 않는다 — 그 위는 작업등 자리다. main 이 부엌(3D 상자) · 붙박이장(자리 계산)으로 채운다(setCeilObs) */
+export const ceilObs: { kit: MmRect[]; ward: MmRect[]; rects: MmRect[]; key: string } = { kit: [], ward: [], rects: [], key: '' };
+/** 천장 설비(조명 · 에어컨 · 환기구)를 큰 물건에서 띄우는 거리(mm) */
+export const CEIL_GAP = 300;
+/** 장애물 한 갈래를 바꾼다 — 50mm 로 맞춰 같은 것은 하나로. 목록이 바뀌었으면 true(조명 · 설비를 다시 놓을 때) */
+export function setCeilObs(part: 'kit' | 'ward', rects: MmRect[]): boolean {
+  const q = (v: number) => Math.round(v / 50) * 50;
+  const seen = new Set<string>(), out: MmRect[] = [];
+  for (const r of rects) {
+    const x: MmRect = { x0: q(Math.min(r.x0, r.x1)), z0: q(Math.min(r.z0, r.z1)), x1: q(Math.max(r.x0, r.x1)), z1: q(Math.max(r.z0, r.z1)) };
+    if (x.x1 - x.x0 < 1 || x.z1 - x.z0 < 1) continue;
+    const k = `${x.x0},${x.z0},${x.x1},${x.z1}`;
+    if (!seen.has(k)) { seen.add(k); out.push(x); }
+  }
+  // 다른 것 안에 든 상자(장 안 선반 · 손잡이)는 뺀다
+  const keep = out.filter((a, i) => !out.some((b, j) => j !== i && b.x0 <= a.x0 && b.z0 <= a.z0 && b.x1 >= a.x1 && b.z1 >= a.z1 && (b.x1 - b.x0) * (b.z1 - b.z0) > (a.x1 - a.x0) * (a.z1 - a.z0)));
+  ceilObs[part] = keep;
+  ceilObs.rects = [...ceilObs.kit, ...ceilObs.ward];
+  const key = ceilObs.rects.map((r) => `${r.x0},${r.z0},${r.x1},${r.z1}`).sort().join(';');
+  if (key === ceilObs.key) return false;
+  ceilObs.key = key;
+  return true;
+}
+/** 점(엔진 mm)에서 가장 가까운 천장 장애물까지 거리 — 안이면 0, 없으면 Infinity */
+export function ceilObsDist(x: number, z: number, rects: MmRect[] = ceilObs.rects): number {
+  let m = Infinity;
+  for (const r of rects) m = Math.min(m, Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1)));
+  return m;
+}
+/** 부엌 천장 조명 기본 배치 — 방 사각형에서 큰 물건(키큰장 · 상부장 · 냉장고 · 후드)을 뺀 가장 큰 빈 영역 가운데에 메인, 그 영역 격자에 다운라이트(lampLayout).
+ *  다운라이트는 큰 물건에서 반지름 60 + CEIL_GAP 띄우고 메인 둘레는 비운다. 칸(9개)보다 적으면 남는 칸은 꺼 둔다(lampSpot off)
+ *  (사용자 2026-12-04 「다운라이트들이 몰려있는데 적당히 거리둬야지 … 가운데 메인 라이트가 있으면 겹치치 않게 제외해」 · 「라이트는 공간의 가장 큰 영역 가운데를 기준으로 배치한다」) */
+let kitLampMemo: { key: string; main: [number, number]; downs: [number, number][] } | null = null;
+function kitLamps(w: number, dep: number, mainAt?: [number, number]) {
+  const key = `${w},${dep}|${mainAt ?? ''}|${ceilObs.key}`;
+  if (kitLampMemo?.key === key) return kitLampMemo;
+  const poly: [number, number][] = [[0, 0], [w, 0], [w, dep], [0, dep]];
+  const obs = ceilObs.rects.filter((r) => r.x1 > 0 && r.x0 < w && r.z1 > 0 && r.z0 < dep);
+  const lay = layoutLamps(poly, obs, { main: true, tier: tierOf('kitchen', w * dep / 1e6), mainAt, clear: (p) => ceilObsDist(p[0], p[1], obs) >= 60 + CEIL_GAP && p[0] >= 100 && p[0] <= w - 100 && p[1] >= 100 && p[1] <= dep - 100 });
+  // 많으면(9 넘게) 메인에서 먼 순으로 9개
+  const c = lay.mains[0] ?? [w / 2, dep / 2];
+  const downs = lay.downs.length > LAMP_COUNT - 1 ? [...lay.downs].sort((p, q) => Math.hypot(q[0] - c[0], q[1] - c[1]) - Math.hypot(p[0] - c[0], p[1] - c[1])).slice(0, LAMP_COUNT - 1) : lay.downs;
+  return (kitLampMemo = { key, main: c, downs });
+}
+/** i 번 조명 자리 — 옮긴 자리가 있으면 그 자리(방 안 · 벽에서 100 으로 당긴다), 없으면 기본(kitLamps): 0 = 가장 큰 빈 영역 가운데, 1~ = 그 영역 다운라이트 격자.
+ *  기본 배치에 자리가 없는 다운라이트 칸(사용자가 옮기지 않은 것)은 off — 빛 · 등기구를 끈다(조명 개수는 그대로 — 셰이더를 다시 짓지 않게).
  *  회전은 0~359, 기울기는 0~45(메인 조명은 기울지 않는다) */
-export function lampSpot(d: Design, i: number): Required<LampPos> {
-  const { w, d: dep } = d.room, k = i - 1, c = d.lamps?.[i];
-  const def = i === 0 ? { x: w / 2, z: dep / 2 } : { x: (Math.floor(k / 3) + 0.5) * w / 3, z: ((k % 3) + 0.5) * dep / 3 };
+export function lampSpot(d: Design, i: number): Required<LampPos> & { off: boolean } {
+  const { w, d: dep } = d.room, c = d.lamps?.[i];
+  const m0 = d.lamps?.[0], K = kitLamps(w, dep, m0 ? [m0.x, m0.z] : undefined), q = i === 0 ? K.main : K.downs[i - 1];
+  const def = q ? { x: q[0], z: q[1] } : { x: w / 2, z: dep / 2 }, off = !c && !q;
   const cl = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(Math.max(lo, hi), v));
   return {
     x: c ? cl(c.x, 100, w - 100) : def.x, z: c ? cl(c.z, 100, dep - 100) : def.z,
-    rot: (((Math.round(c?.rot ?? 0) % 360) + 360) % 360), tilt: i === 0 ? 0 : cl(c?.tilt ?? 0, 0, 45),
+    rot: (((Math.round(c?.rot ?? 0) % 360) + 360) % 360), tilt: i === 0 ? 0 : cl(c?.tilt ?? 0, 0, 45), off,
   };
 }
 /** 거실 맞은편 벽의 기본 창(발코니형, 맞은편 벽(10) 기준 t) — 그 자리에 사용자가 공간 요소를 놓으면 뺀다(구멍이 겹치지 않게) */

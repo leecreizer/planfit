@@ -8,7 +8,11 @@ export type RoomKind = 'living' | 'bed' | 'bath' | 'kitchen' | 'utility' | 'dres
  *  사용자 2026-11-16 「벽이 교차되어 뚫고 나가면 안되고 교차되는곳은 벽을 합쳐서 처리해줘」 */
 export interface HouseWall { id: string; a: P2; b: P2; t: number; ea?: number; eb?: number; /** 난간 — 테라스 · 발코니 바깥 끝의 강화유리 · 추락 방지 난간(도면의 가는 두 줄). 공간은 막고 3D 는 낮은 유리 난간 */ rail?: boolean }
 /** 개구부 — at = 벽 a 끝에서 개구부 시작까지(mm). 문은 hinge(0 = at 쪽 끝 · 1 = at + w 쪽 끝)와 열리는 쪽 side(+1 = 벽에 수직인 좌표가 커지는 쪽 — 가로벽이면 z+, 세로벽이면 x+) */
-export interface HouseOpening { id: string; wall: string; at: number; w: number; /** slide = 미닫이문(도면 읽기 house.ts 와 같은 뜻 — 지나다니는 유리 미닫이) */ kind: 'door' | 'window' | 'open' | 'slide'; h?: number; sill?: number; hinge?: 0 | 1; side?: 1 | -1 }
+export interface HouseOpening { id: string; wall: string; at: number; w: number; /** slide = 미닫이문(도면 읽기 house.ts 와 같은 뜻 — 지나다니는 유리 미닫이) */ kind: 'door' | 'window' | 'open' | 'slide'; h?: number; sill?: number; hinge?: 0 | 1; side?: 1 | -1;
+  /** 문짝 방식(kind door) — 없으면 여닫이 · double = 양여닫이(양 끝 경첩) · slide = 방 사이 미닫이(불투명 문짝). 도면 그림으로 가림(houseDoorStyle) */
+  leaf?: 'double' | 'slide';
+  /** 양여닫이 — at 쪽 문짝 폭 비율(0 ~ 1, 없으면 반반). 현관 큰 짝 + 작은 짝 */
+  split?: number }
 /** 방 — 중심선 다각형. blocked = 막힌 공간(도면의 X 표시처럼 천장까지 채운 덩어리 — 덕트 · 기둥 자리 등, 사용자 2026-11-16 「공간에 막힘을 선택하면 도면에 X된거처럼 공간을 막아줘」) */
 export interface HouseRoom { id: string; name: string; kind: RoomKind; poly: P2[]; blocked?: boolean }
 /** 도면에 그려진 부엌 — 상판 다각형들 · 싱크 · 쿡탑 기호 중심 · 냉장고 · 키큰장 자리 다각형 */
@@ -42,6 +46,9 @@ export interface HouseInfo {
   /** 설비 공간(PS · AD) 후보 — 도면 그림에서 대각선 두 줄(X)이 그어진 이름 없는 칸(네모, 집 좌표). 부엌 플래너가 그림에서 읽어 넣는다(houseRead readShafts).
    *  주방에 맞닿은 것이 있으면 공용 배기 덕트를 그 벽에 둔다(사용자 2026-11-19 설비 자리 검토 → 「수정해」) */
   shafts?: P2[][];
+  /** 욕실 기구 표시 — 도면 그림에 흰색으로 그려진 변기 · 세면대 · 욕조 · 샤워 자리(houseBathMarks). 있으면 욕실 기구를 그 자리에 놓는다(houseBathLayout).
+   *  사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어 수정해」 — 도면은 세면대 위 · 변기 아래인데 거꾸로 놓였다 */
+  bathMarks?: { room: string; kind: 'tub' | 'shower' | 'toilet' | 'basin'; c: P2; w: number; d: number; n: P2 }[];
   /** 한 방 안의 구역 — 복도 · 통로를 거실에 합쳐도(한 공간) 상품 · 설비를 놓을 때는 구분한다: 거실 본체에는 TV · 에어컨 · 패널, 복도 · 통로는 비워 둔다.
    *  room = 방 id, name = '거실'(본체) · '복도' · '통로'. 사용자 2026-11-19 「복도도 거실로 봐야함」 → 「상품을 정확하게 배치하려면 구분하는게 좋은가?」 */
   zones?: { room: string; name: string; poly: P2[] }[];
@@ -88,6 +95,39 @@ export function checkHouse(h: HouseInfo): string[] {
       const q = r.poly[(i + 1) % r.poly.length];
       if (Math.abs(p[0] - q[0]) > 0.5 && Math.abs(p[1] - q[1]) > 0.5) out.push(`방 ${r.id} 의 ${i}번 변이 사선`);
     });
+  }
+  return out;
+}
+
+/** 막힌 공간 — 둘레 어디에도 문 · 창 · 미닫이 · 트임(개구부)이 없고, 벽 없이 옆 방과 이어진 곳(가름선 · 벽 빈 자리)도 없는 방.
+ *  덕트 · 설비 자리 · 막아 둔 수납처럼 사람이 드나들지 않는 칸이다. 천장 조명을 달지 않는다(houseLights).
+ *  사용자 2026-12-04 「문이나 창문이 없는 막혀있는 공간은 조명을 추가하지마」.
+ *  개구부는 그 가운데가 방 둘레(벽 중심선)에서 벽 두께 절반 + 50mm 안이면 그 방 것, 트임은 둘레를 100mm 마다 찍어 벽이 없는 자리가 300mm 넘으면 */
+export function closedRoomIds(h: HouseInfo): Set<string> {
+  const segDist = (p: P2, a: P2, b: P2) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / L2)); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t); };
+  const byId = new Map(h.walls.map((w) => [w.id, w]));
+  const mids: { p: P2; t: number }[] = [];
+  for (const o of h.openings) {
+    const w = byId.get(o.wall);
+    if (!w) continue;
+    const L = wallLen(w) || 1, k = (o.at + o.w / 2) / L;
+    mids.push({ p: [w.a[0] + (w.b[0] - w.a[0]) * k, w.a[1] + (w.b[1] - w.a[1]) * k], t: w.t });
+  }
+  const out = new Set<string>();
+  for (const r of h.rooms) {
+    if (r.blocked) continue;
+    const edge = (p: P2, gap: number) => r.poly.some((a, i) => segDist(p, a, r.poly[(i + 1) % r.poly.length]) <= gap);
+    if (mids.some((m) => edge(m.p, m.t / 2 + 50))) continue;
+    let open = 0;
+    for (let i = 0; i < r.poly.length && open < 300; i++) {
+      const a = r.poly[i], b = r.poly[(i + 1) % r.poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.floor(L / 100);
+      for (let k = 1; k < n; k++) {
+        const p: P2 = [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n];
+        if (h.walls.some((w) => segDist(p, w.a, w.b) <= w.t / 2 + 30)) continue;
+        open += L / n;
+      }
+    }
+    if (open < 300) out.add(r.id);
   }
   return out;
 }

@@ -14,6 +14,8 @@ export interface KitchenRead {
   notes: string[];
   /** 확인용 — 화소 좌표의 기호 상자 · 상판 · X 상자(도면 겹쳐 보기에 그려 볼 수 있다) */
   found: { kind: 'burner' | 'bowl' | 'rack' | 'xbox' | 'counter' | 'upper' | 'tall' | 'island'; px: Rect }[];
+  /** 벽 장 줄(벽 면 → 앞 끝 흰 띠)마다 깊이 · 길이(화소) — 반도형 · 아일랜드 빼고. 치수 없는 도면 축척 맞추기(houseScale)가 쓴다 */
+  runs?: { depth: number; len: number }[];
 }
 
 /** 그림 화소 ↔ 집 좌표(mm) — house.axis 의 처음 · 끝 짝으로(도면 겹쳐 보기와 같은 식) */
@@ -367,7 +369,7 @@ export function readKitchenPx(img: Px, h: HouseInfo, R: Rect): KitchenRead {
   if (!xboxes.length && fr) found.push({ kind: 'tall', px: { ...fr } });
   notes.push(`도면 그림에서 읽음 — 상판 ${counterPx.length - nPen - nIsl}줄${nPen ? ` · 반도형 ${nPen}` : ''}${nIsl ? ` · 아일랜드 ${nIsl}` : ''}${sink ? ' · 싱크' : ''}${hob ? ' · 쿡탑' : ''}${xboxes.length ? ' · 냉장고(X 상자)' : tall.length ? ' · 키큰장 · 냉장고 자리' : ''}`);
   for (const f of found) f.px = { x0: f.px.x0 + X0, x1: f.px.x1 + X0, z0: f.px.z0 + Z0, z1: f.px.z1 + Z0 };
-  return { marks, notes, found };
+  return { marks, notes, found, runs: runs.map((q) => ({ depth: q.sd.alongX ? q.r.z1 - q.r.z0 : q.r.x1 - q.r.x0, len: q.len / s })) };
 }
 
 /** 설비 공간(PS · AD) 후보 읽기 — 이름 없는 방 칸 가운데 두 대각선이 모두 어두운 선인 것(도면의 X 상자). 집 좌표 네모로 돌려준다 */
