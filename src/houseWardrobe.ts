@@ -12,6 +12,7 @@ import { shareTree } from './dispose';
 import type { HouseInfo, HouseRoom, HouseWall, P2 } from './house';
 import type { Design, WardLayout } from './plan';
 import { buildDress, dressLayout, SYS_DEPTH, CORNER_ARM } from './houseDress';
+import { buildCorner, CORNER_W } from './houseWardCorner';
 
 const S = 0.001;
 /** 장 자리 깊이(mm) — 몸통 600 + 도어 · 써라운딩 */
@@ -22,6 +23,9 @@ const AISLE = 700;
 const MIN_W = 900;
 /** 붙박이장 기본 종류 — 시그니처 기본형(붙박이장 플래너 처음 설계와 같음) */
 const TYPE_ID = 9;
+/** ㄱ자 코너장을 모서리 벽에서 띄우는 거리(mm) — 코너장 앞 절반(가림 판)이 옆 벽 장(깊이 650) 뒤로 들어가고 도어는 옆 장 옆면에 안 걸리게.
+ *  가림 판 500 + 이만큼 ≥ 옆 장 깊이 + 50. 띄운 자리는 옆 장 뒤에 숨는다 */
+const CORNER_GAP = 200;
 
 /** 안방 — 이름이 「안방」인 방, 없으면 가장 넓은 침실 */
 export function masterBedroom(h: HouseInfo): HouseRoom | null {
@@ -136,13 +140,71 @@ export function wardrobeSpotsOf(d: Design, room: HouseRoom): WardSpot[] {
 }
 /** 그 방의 장 자리 — 사용자가 고른 자리(저장된 이름이 지금도 있으면), 아니면 가장 넓은 자리(창 · 문 · 패널을 피한 가장 긴 벽) */
 export function wardrobeSpot(d: Design, room: HouseRoom): WardSpot | null {
-  const all = wardrobeSpotsOf(d, room), want = d.houseWard?.[room.id]?.spot;
-  return (want ? all.find((x) => x.key === want) : undefined) ?? all[0] ?? null;
+  return wardPlan(d, room)?.main ?? null;
 }
 
+/** ㄱ자 코너장 — 장 자리 한쪽 끝이 벽 모서리이고 그 모서리에서 이어지는 옆 벽에도 장 자리가 있으면, 모서리에 시그니처 코너장(1000)을 놓고
+ *  옆 벽에 장 한 줄을 더 놓는다(사용자 2026-12-08 「홈플래너 3.0 데이터를 가져와서 배치해봐」 → 「시그니처 코너장만」 · houseWardCorner).
+ *  침실 · 시그니처 장 · 꽉 채우기일 때만. 메뉴에서 끌 수 있다(houseWard[방].corner = false).
+ *  blind = 코너장의 가림 쪽(앞 장에서 볼 때 모서리 쪽), x = 코너장 왼쪽 끝(줄인 앞 장 좌표 mm), second = 옆 벽 장 자리(모서리 쪽을 장 깊이만큼 뺀) */
+export interface WardCorner { blind: 'L' | 'R'; x: number; second: WardSpot }
+function wardPlan(d: Design, room: HouseRoom, ignoreOff = false): { main: WardSpot; corner: WardCorner | null } | null {
+  const all = wardrobeSpotsOf(d, room), st = d.houseWard?.[room.id], want = st?.spot;
+  const sp = (want ? all.find((x) => x.key === want) : undefined) ?? all[0];
+  if (!sp) return null;
+  const none = { main: sp, corner: null };
+  if (room.kind !== 'bed' || (st?.layout ?? 'fit') !== 'fit' || (!ignoreOff && st?.corner === false)) return none;
+  const typeId = st?.design?.typeId ?? st?.typeId ?? TYPE_ID;
+  if (!(plSync ? plSync.cat.types.find((t) => t.id === typeId)?.group === 'SIGNATURE' : [9, 10, 11].includes(typeId))) return none;
+  // 붙박이장 플래너는 가로가 몸통 조합 + 써라운딩(0 ~ 100)으로 맞는 구간만 짓는다(시그니처 900~1200 · 1400~1700 · 1800~2200 · 2300~) —
+  //   코너장을 모서리에서 더 띄우고(숨는 자리) 옆 벽 장을 모서리 쪽에서 더 줄여(EP) 지을 수 있는 가로로 맞춘다. 300 까지
+  const can = (w: number) => w >= 900 && okWidth(typeId, w);
+  let gap = CORNER_GAP;
+  while (gap <= CORNER_GAP + 300 && !can(sp.w - CORNER_W - gap)) gap += 10;
+  if (gap > CORNER_GAP + 300) return none;
+  const CW = CORNER_W + gap;
+  let best: { side: 'L' | 'R'; second: WardSpot } | null = null;
+  for (const side of ['L', 'R'] as const) {
+    if (!(side === 'R' ? sp.wallR : sp.wallL)) continue;
+    const pt: P2 = side === 'R' ? [sp.p0[0] + sp.x[0] * sp.w, sp.p0[1] + sp.x[1] * sp.w] : sp.p0;
+    for (const c of all) {
+      // 옆 벽 장은 모서리에서 앞 장 쪽을 본다 — 오른쪽 모서리면 앞 장 -x, 왼쪽이면 +x
+      if (c === sp || Math.abs(c.n[0] * sp.x[0] + c.n[1] * sp.x[1] - (side === 'R' ? -1 : 1)) > 0.01) continue;
+      const e1: P2 = [c.p0[0] + c.x[0] * c.w, c.p0[1] + c.x[1] * c.w];
+      const atL = Math.hypot(c.p0[0] - pt[0], c.p0[1] - pt[1]) < 5, atR = Math.hypot(e1[0] - pt[0], e1[1] - pt[1]) < 5;
+      if (!atL && !atR) continue;
+      let cutW = DEPTH;
+      while (cutW <= DEPTH + 300 && !can(c.w - cutW)) cutW += 10;
+      const w = c.w - cutW;
+      if (cutW > DEPTH + 300 || (best && best.second.w >= w)) continue;
+      const p0: P2 = atL ? [c.p0[0] + c.x[0] * cutW, c.p0[1] + c.x[1] * cutW] : c.p0;
+      best = { side, second: { ...c, p0, w, wallL: atL ? false : c.wallL, wallR: atR ? false : c.wallR, ends: [p0, [p0[0] + c.x[0] * w, p0[1] + c.x[1] * w]] } };
+    }
+  }
+  if (!best) return none;
+  const w = sp.w - CW;
+  const main: WardSpot = best.side === 'R' ? { ...sp, w, wallR: true } : { ...sp, p0: [sp.p0[0] + sp.x[0] * CW, sp.p0[1] + sp.x[1] * CW], w, wallL: true };
+  return { main, corner: { blind: best.side, x: best.side === 'R' ? w : -CORNER_W, second: best.second } };
+}
+/** 붙박이장 플래너가 그 가로로 장을 지을 수 있나(카탈로그 받기 전이면 된다고 본다) */
+const okW = new Map<string, boolean>();
+function okWidth(typeId: number, w: number) {
+  if (!plSync) return true;
+  const k = `${typeId}|${Math.floor(w)}`;
+  let v = okW.get(k);
+  if (v == null) okW.set(k, (v = !!plSync.newDesign(typeId, Math.floor(w))));
+  return v;
+}
+/** 그 방 붙박이장의 ㄱ자 코너장(놓았으면) */
+export function wardCornerOf(d: Design, room: HouseRoom): WardCorner | null { return wardPlan(d, room)?.corner ?? null; }
+/** 그 방에 ㄱ자 코너장을 놓을 수 있나(메뉴에서 끈 것과 상관없이) — 메뉴 단추 */
+export function wardCornerAvail(d: Design, room: HouseRoom): boolean { return !!wardPlan(d, room, true)?.corner; }
+
 let planner: Promise<Planner> | null = null;
+/** 받아 둔 카탈로그 — 자리 계산(동기)이 장 종류 · 가장 좁은 장을 볼 때. 받기 전이면 기본값 */
+let plSync: Planner | null = null;
 /** 붙박이장 플래너 카탈로그(장 종류 · 도어 색 · 구성) — 메뉴도 같이 쓴다 */
-export const plannerOf = () => (planner ??= loadCatalog().then((c) => new Planner(c)));
+export const plannerOf = () => (planner ??= loadCatalog().then((c) => (plSync = new Planner(c))));
 
 /** 엔드판넬 두께(mm) — 이 장 구성의 EP(붙박이장 플래너 epThick 과 같음) */
 function epThick(pl: Planner, des: WardDesign) {
@@ -183,9 +245,11 @@ export function wardFootprints(d: Design): P2[][] {
     const p1: P2 = [p0[0] + x[0] * w, p0[1] + x[1] * w];
     return [p0, p1, [p1[0] + n[0] * D, p1[1] + n[1] * D], [p0[0] + n[0] * D, p0[1] + n[1] * D]];
   };
-  return wardSpots(d).flatMap((sp) => sp.room.kind === 'dress'
-    ? (({ runs, corners, islands }) => [...runs.map((r) => quad(r.p0, r.x, r.n, r.w, SYS_DEPTH)), ...corners.map((c) => quad(c.c, c.u, c.v, CORNER_ARM[c.k], CORNER_ARM[c.k])), ...islands.map((q) => q.quad)])(dressLayout(wardrobeSpotsOf(d, sp.room)))
-    : [quad(sp.p0, sp.x, sp.n, sp.w, DEPTH)]);
+  return wardSpots(d).flatMap((sp) => {
+    if (sp.room.kind === 'dress') return (({ runs, corners, islands }) => [...runs.map((r) => quad(r.p0, r.x, r.n, r.w, SYS_DEPTH)), ...corners.map((c) => quad(c.c, c.u, c.v, CORNER_ARM[c.k], CORNER_ARM[c.k])), ...islands.map((q) => q.quad)])(dressLayout(wardrobeSpotsOf(d, sp.room)));
+    const k = wardCornerOf(d, sp.room);
+    return [quad(sp.p0, sp.x, sp.n, sp.w, DEPTH), ...(k ? [quad([sp.p0[0] + sp.x[0] * k.x, sp.p0[1] + sp.x[1] * k.x], sp.x, sp.n, CORNER_W, DEPTH), quad(k.second.p0, k.second.x, k.second.n, k.second.w, DEPTH)] : [])];
+  });
 }
 /** 방 이름표 — 가장 넓은 침실은 「안방」(이름이 따로 없을 때), 같은 이름이 여럿이면 넓은 순으로 번호(침실 2 · 침실 3) */
 export function roomLabel(d: Design, room: HouseRoom): string {
@@ -216,7 +280,7 @@ export function setWardrobeOpen(obj: THREE.Object3D, t: number) {
 }
 /** 방 붙박이장 묶음(wardrobe-방id)의 지은 장 — 칸 자리 · 도어 · 칸마다 놓을 수 있는 액세서리(메뉴) */
 export function wardBuilt(obj: THREE.Object3D | null | undefined): Built | undefined {
-  for (const c of obj?.children ?? []) { const b = builtOf.get(c); if (b) return b; }
+  for (const c of obj?.children ?? []) { if (c.userData.wardExtra) continue; const b = builtOf.get(c); if (b) return b; }
   return undefined;
 }
 const KEEP = 4;
@@ -238,6 +302,36 @@ function wardrobeOf(key: string, des: WardDesign): Promise<THREE.Object3D | null
   return p;
 }
 
+/** ㄱ자 — 모서리 코너장 + 옆 벽 장. 앞 장 묶음(w, 앞 장 왼쪽 끝 · 앞 장 방향) 안에 붙인다 — 문 열기 · 벽 숨김 · 누르기가 같이 간다.
+ *  붙인 것은 userData.wardExtra(떠 있는 메뉴 · wardBuilt 가 건너뜀) */
+const cornerBuilt = new Map<string, Promise<Built | null>>();
+function addCorner(d: Design, sp: WardSpot, k: WardCorner, w: THREE.Group, g: THREE.Group, onReady?: () => void) {
+  const local = (p: P2): [number, number] => { const dx = p[0] - sp.p0[0], dz = p[1] - sp.p0[1]; return [dx * sp.x[0] + dz * sp.x[1], dx * sp.n[0] + dz * sp.n[1]]; };
+  const hold = (b: Built, x: number, z: number, ry: number) => {
+    const h = new THREE.Group(); h.name = 'ward-extra'; h.userData.wardExtra = true;
+    h.position.set(x * S, 0, z * S); h.rotation.y = ry;
+    h.add(b.root); builtOf.set(h, b);
+    w.add(h);
+  };
+  void plannerOf().then(async (pl) => {
+    const m = wardDesignOf(d, pl, sp), r2 = wardDesignOf(d, pl, k.second);
+    if (!m) return;
+    const ck = `${sp.room.id}|${k.blind}|${m.des.typeId}|${m.des.doorColorId}`;
+    let cp = cornerBuilt.get(ck);
+    if (!cp) { cp = buildCorner(pl, m.des, k.blind).then((b) => { shareTree(b.root); return b; }).catch((e) => { console.warn('[붙박이장] 코너장 짓기 실패', e); cornerBuilt.delete(ck); return null; }); cornerBuilt.set(ck, cp); }
+    const [cb, root2] = await Promise.all([cp, r2 ? wardrobeOf(`${sp.room.id}|2|${JSON.stringify(r2.des)}`, r2.des) : Promise.resolve(null)]);
+    if (!g.parent) return;
+    if (cb) hold(cb, k.x, 0, 0);
+    const b2 = root2 && builtOf.get(root2);
+    if (b2) {
+      const [lx, lz] = local(k.second.p0);
+      hold(b2, lx, lz, Math.atan2(k.second.n[0], k.second.n[1]) - Math.atan2(sp.n[0], sp.n[1]));
+    }
+    setWardrobeOpen(w, 0);
+    onReady?.();
+  });
+}
+
 /** 집 모드 방 붙박이장 — 집 모드가 아니거나 놓을 벽이 없으면 null. 엔진 좌표(m) 묶음. 장은 받아 지은 뒤에 붙고 onReady 로 알린다.
  *  장 묶음 userData.wardRoom = 방 id(화면에서 눌러 고르기 — scene onPickWardrobe) */
 export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | null {
@@ -256,9 +350,11 @@ export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | n
       buildDress(w, lay, at, () => { if (g.parent) onReady?.(); });
       continue;
     }
-    const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.houseWall = sp.walls; w.userData.label = `${roomLabel(d, sp.room)} 붙박이장`;
+    const k = wardCornerOf(d, sp.room);
+    const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.houseWall = k ? [...new Set([...sp.walls, ...k.second.walls])] : sp.walls; w.userData.label = `${roomLabel(d, sp.room)} 붙박이장`;
     w.rotation.y = Math.atan2(sp.n[0], sp.n[1]);
     g.add(w);
+    if (k) addCorner(d, sp, k, w, g, onReady);
     void plannerOf().then((pl) => {
       const r = wardDesignOf(d, pl, sp);
       if (!r) { console.warn('[붙박이장] 이 자리에 만들 수 없음', sp.room.id, sp.w); return null; }

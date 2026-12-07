@@ -242,7 +242,7 @@ export interface Design {
   /** 집 모드 — 엔진 원점(부엌 방 안쪽 왼쪽 위 모서리)의 집 좌표(mm). 엔진 좌표 = 집 좌표 − houseAt */
   houseAt?: { x: number; z: number };
   /** 집 모드 방 붙박이장 — 방 id → 고른 장 종류(붙박이장 플래너 타입 id) · 도어 색. 없으면 기본(시그니처 기본형 · 첫 색). 사용자 2026-11-24 「수납장을 누르면 수납 관련 메뉴」 */
-  houseWard?: Record<string, { typeId?: number; doorColorId?: number; /** 붙박이장 플래너 설계 그대로(칸 · 몸통 · 도어 한 짝씩 색 · 액세서리 · EP) */ design?: WardDesign; /** 공간 구조 — fit 자리 꽉 · openL/openR 그쪽 비움 · openBoth 가운데 */ layout?: WardLayout; /** 장 가로(mm, 자리보다 작게 놓을 때) */ width?: number; /** 사용자가 고른 놓을 자리(houseWardrobe WardSpot.key) — 없거나 도면이 바뀌어 그 자리가 없으면 가장 넓은 자리 */ spot?: string }>;
+  houseWard?: Record<string, { typeId?: number; doorColorId?: number; /** 붙박이장 플래너 설계 그대로(칸 · 몸통 · 도어 한 짝씩 색 · 액세서리 · EP) */ design?: WardDesign; /** 공간 구조 — fit 자리 꽉 · openL/openR 그쪽 비움 · openBoth 가운데 */ layout?: WardLayout; /** 장 가로(mm, 자리보다 작게 놓을 때) */ width?: number; /** 사용자가 고른 놓을 자리(houseWardrobe WardSpot.key) — 없거나 도면이 바뀌어 그 자리가 없으면 가장 넓은 자리 */ spot?: string; /** ㄱ자 코너장 — false 면 일자만(기본: 놓을 수 있으면 ㄱ자 · houseWardrobe wardPlan) */ corner?: boolean }>;
   /** 집 모드 방 천장 꾸밈 — 방 id → 우물천장(well) · 커튼박스(box, 창 난 벽 쪽). 「천장」 메뉴에서 방마다 고른다(houseCeil.ts) */
   houseCeil?: Record<string, { well?: boolean; box?: boolean }>;
   /** 집 모드 기본 마감(마루 · 벽지)을 채웠나 — houseSurfDefaults */

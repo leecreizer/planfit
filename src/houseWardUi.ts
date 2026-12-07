@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import type { Design as WardDesign, Planner } from '@storage/catalog';
 import { ACC_INFO } from '@storage/props';
 import { arrange } from '@storage/arrange';
-import { plannerOf, roomLabel, wardBuilt, wardDesignOf, wardSpots, wardrobeSpotsOf, type WardSpot } from './houseWardrobe';
+import { plannerOf, roomLabel, wardBuilt, wardCornerAvail, wardCornerOf, wardDesignOf, wardSpots, wardrobeSpotsOf, type WardSpot } from './houseWardrobe';
 import type { Design, WardLayout } from './plan';
 
 export interface WardCtx {
@@ -61,7 +61,7 @@ async function cur(r: string) {
   return x && sp ? { pl, sp, ...x } : null;
 }
 /** 설계 저장 — 칸 · 도어 · 액세서리까지 그대로. 다시 지은 뒤 오른쪽 메뉴 · 떠 있는 메뉴를 새 장으로 다시 그린다 */
-function save(r: string, des: WardDesign | undefined, patch: { typeId?: number; layout?: WardLayout; width?: number | undefined } = {}) {
+function save(r: string, des: WardDesign | undefined, patch: { typeId?: number; layout?: WardLayout; width?: number | undefined; corner?: boolean } = {}) {
   const d = ctx.d(), st = d.houseWard?.[r] ?? {};
   const next = { ...st, ...(des ? { typeId: des.typeId, doorColorId: des.doorColorId, design: structuredClone(des), width: des.width } : { design: undefined, doorColorId: undefined }), ...patch };
   d.houseWard = { ...d.houseWard, [r]: next };
@@ -76,6 +76,7 @@ export async function renderWardPanel(r: string) {
   if (!c) { box.innerHTML = '<h1>붙박이장</h1><p class="ward-hint">이 방 벽에는 붙박이장 자리가 없습니다.</p>'; return; }
   const { pl, sp, des, layout, space } = c, t = pl.type(des.typeId), q = pl.quote(des), minW = pl.minWidth(t.id);
   const allSame = des.slots.every((x) => x.doorColorId == null && !x.doors?.some((v) => v != null));
+  const cornerAvail = wardCornerAvail(ctx.d(), sp.room), corner = !!wardCornerOf(ctx.d(), sp.room);
   const cands = wardrobeSpotsOf(ctx.d(), sp.room), picked = !!ctx.d().houseWard?.[r]?.spot && cands.some((x) => x.key === ctx.d().houseWard?.[r]?.spot);
   box.innerHTML = `<h1>${esc(roomLabel(ctx.d(), sp.room))} 붙박이장 <small>붙박이장 플래너 장 · ${picked ? '놓을 자리를 직접 골랐어요' : '놓을 자리는 자동(창 · 문 · 패널을 피한 가장 긴 벽)'}</small></h1>
     <div class="ward-meta">자리 ${won(space)}mm · 장 가로 ${won(des.width)}mm · 깊이 600 · 높이 2,400</div>
@@ -86,6 +87,7 @@ export async function renderWardPanel(r: string) {
     <div class="ward-types">${pl.cat.types.map((x) => { const ok = space >= pl.minWidth(x.id); return `<button class="card${x.id === t.id ? ' on' : ''}" data-wtype="${x.id}"${ok ? '' : ' disabled title="이 자리에는 들어가지 않는 종류"'}><img loading="lazy" src="${img(x.image)}" alt="">${esc(x.name)}</button>`; }).join('')}</div>
     <h2><i>3</i> 공간 구조 <small>열린 쪽 옆면에는 엔드판넬(EP)이 자동으로 붙습니다</small></h2>
     <div class="ward-layouts">${LAYOUTS.map(([id, name]) => `<button class="card${id === layout ? ' on' : ''}" data-wlay="${id}">${layoutIcon(id)}<span>${name}</span></button>`).join('')}</div>
+    ${cornerAvail ? `<div class="ward-spot-row"><span>모서리 — ${corner ? 'ㄱ자: 모서리에 시그니처 코너장(1000), 옆 벽에 장 한 줄 더' : '일자: 한 벽에만'}</span><span><button class="btn-mini${corner ? '' : ' on'}" data-wcorner="0">일자</button> <button class="btn-mini${corner ? ' on' : ''}" data-wcorner="1" title="홈플래너 3.0 시그니처 코너장">ㄱ자 코너장</button></span></div>` : ''}
     <h2><i>4</i> 장 크기 <small>${won(minW)} ~ ${won(space)}mm</small></h2>
     <div class="ward-size"><input type="number" step="10" min="${minW}" max="${space}" value="${des.width}"><span>mm</span><button class="btn-mini" data-wsize>적용</button></div>
     <p class="ward-hint">자리보다 작게 넣으면 공간 구조대로 남는 쪽을 비워요(꽉 채우기였으면 오른쪽).</p>
@@ -113,6 +115,7 @@ async function panelClick(e: MouseEvent) {
   const r = rid, c = await cur(r);
   if (!c) return;
   const { pl, des, layout, space } = c;
+  if (b.dataset.wcorner) { const on = b.dataset.wcorner === '1'; if (on !== !!wardCornerOf(ctx.d(), c.sp.room)) save(r, undefined, { corner: on, typeId: des.typeId }); return; }
   if (b.dataset.wtype) { if (+b.dataset.wtype !== des.typeId) save(r, undefined, { typeId: +b.dataset.wtype }); return; }
   if (b.dataset.wlay) {
     const lay = b.dataset.wlay as WardLayout;
@@ -156,6 +159,7 @@ export function pickWardPart(r: string, obj: THREE.Object3D | null, point: THREE
   if (!w || !b || !obj) { hidePart(); return; }
   let door: { slot: number; k: number } | null = null, drawer: number | null = null, ep: 'L' | 'R' | null = null;
   for (let o: THREE.Object3D | null = obj; o && o !== w; o = o.parent) {
+    if (o.userData.wardExtra) { hidePart(); return; }   // ㄱ자 코너장 · 옆 벽 장 — 칸 · 도어 메뉴는 앞 장만
     if (!door && o.userData.doorRoot) door = { slot: o.userData.slot as number, k: o.userData.door as number };
     if (drawer == null && o.userData.drawerRoot) drawer = o.userData.slot as number;
     if (!ep && (o.name === 'ep-L' || o.name === 'ep-R')) ep = o.name === 'ep-L' ? 'L' : 'R';
