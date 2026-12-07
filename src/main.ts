@@ -10,7 +10,7 @@ import { playBuild3d, previewBuild3d, type BuildStage } from './buildAnim';
 import { disposeTree } from './dispose';
 import { guessHouseImage } from './houseGuess';
 import { fixBathsPx } from './houseBathFix';
-import { bathMarksPx } from './houseBathMarks';
+import { bathMarksPx, BATH_MARKS_V } from './houseBathMarks';
 import { standardDoors } from './houseDoors';
 import { setSwingMarks } from './houseDoorModels';
 import { fitKitchenWindows } from './kitchenWindows';
@@ -342,10 +342,12 @@ function rebuildRoom() {
 void doorKitReady.then((ok) => { if (ok && doorKitMissed() && d.house) rebuildRoom(); });
 // 욕실 상품 모델(홈뷰)도 — 처음 지을 때 아직이었으면 한 번 더
 void bathModelsReady.then((ok) => { if (ok && bathModelsMissed() && d.house) rebuildRoom(); });
-// 욕실 기구 표시가 생기기 전에 불러온 집 — 저장된 도면 그림에서 한 번 읽어 넣고 다시 짓는다(사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어」)
-if (d.house && d.houseImg && !d.house.render && !d.house.bathMarks && d.house.rooms.some((r) => r.kind === 'bath')) void pixelsOfUrl(d.houseImg).then((px) => {
-  if (!px || !d.house || d.house.bathMarks) return;
-  d.house = { ...d.house, bathMarks: bathMarksPx(px, d.house) };
+// 욕실 기구 표시가 생기기 전에(또는 예전 판 규칙으로) 불러온 집 — 저장된 도면 그림에서 한 번 읽어 넣고 다시 짓는다(사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어」)
+//   판(BATH_MARKS_V)을 올리면 저장된 집도 새 규칙으로 다시 읽는다 — 2026-12-08 문 호가 세면대와 한 덩어리로 샤워가 된 욕실
+const marksOld = (h: NonNullable<Design['house']>) => !h.bathMarks || (h.bathMarksV ?? 1) < BATH_MARKS_V;
+if (d.house && d.houseImg && !d.house.render && marksOld(d.house) && d.house.rooms.some((r) => r.kind === 'bath')) void pixelsOfUrl(d.houseImg).then((px) => {
+  if (!px || !d.house || !marksOld(d.house)) return;
+  d.house = { ...d.house, bathMarks: bathMarksPx(px, d.house), bathMarksV: BATH_MARKS_V };
   storeDesign(d); rebuildRoom();
 });
 const FOLD_KEYS = new Set(['cafeTall', 'foldTall']);
@@ -4213,7 +4215,7 @@ async function importHouse(h: HouseInfo, img?: string, pre?: string[], fresh = f
     if (fx?.notes.length) { h = fx.house; readNotes.push(...fx.notes); }
     // 욕실 기구 표시 — 그림에 그려진 변기 · 세면대 · 욕조 자리(houseBathLayout 이 그 자리에 놓는다)
     const bm = bpx ? bathMarksPx(bpx, h) : [];
-    if (bm.length) h = { ...h, bathMarks: bm };
+    if (bpx) h = { ...h, bathMarks: bm, bathMarksV: BATH_MARKS_V };
   }
   // 문 폭 표준 — 도면 읽기는 벽이 끊긴 틈만 재서 문이 좁다(방문 900 · 욕실문 800 · 현관문 1,000 으로 넓히기만, houseDoors)
   if (fromPlan) { const sd = standardDoors(h); if (sd.n) { h = sd.house; readNotes.push(`좁게 읽힌 문 ${sd.n}개를 표준 폭(방 900 · 욕실 800 · 현관 1,000mm)으로 넓혔습니다`); } }

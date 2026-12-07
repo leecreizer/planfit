@@ -21,10 +21,9 @@ const TOILET_MAX = 1150;  // 변기 덩어리(받침 포함) 최대 폭
 const TUB_RIM = 80;       // 욕조 안쪽 네모 → 바깥 테두리
 const TUB_IN = 550;        // 욕조 안쪽 네모 짧은 변 — 세면대 볼(지름 400 남짓)보다 크다
 const COUNTER_D = 760;     // 2구 세면대 상판 깊이 — 길어도 이보다 얕으면 욕조 · 샤워가 아니다
-const TOUCH = 300;
-/** 시험용 — 배열을 넣으면 흰 칸 측정값을 모은다 */
-export let DEBUG: Record<string, unknown>[] | null = null;
-export const setDebug = (v: Record<string, unknown>[] | null) => { DEBUG = v; };         // 벽 중심선 ~ 덩어리 가까운 변 — 이보다 멀면 벽에 붙은 기구가 아니다
+/** 기구 표시 읽기 판 — 읽는 규칙을 고치면 올린다(저장된 집도 다시 읽는다). 3 = 문 호(문틀에 닿은 ¼ 원 흰 칸) 빼기 · 짧은 탱크(2026-12-08) */
+export const BATH_MARKS_V = 3;
+const TOUCH = 300;         // 벽 중심선 ~ 덩어리 가까운 변 — 이보다 멀면 벽에 붙은 기구가 아니다
 
 const isBlue = (d: Uint8ClampedArray, k: number) => d[k + 2] - d[k] >= 10 && d[k + 2] > 215 && d[k + 1] > 205;
 const isWhite = (d: Uint8ClampedArray, k: number) => Math.min(d[k], d[k + 1], d[k + 2]) > 228 && d[k + 2] - d[k] < 10;
@@ -71,9 +70,42 @@ export function bathMarksRoom(img: Px, h: HouseInfo, r: HouseRoom): BathMark[] {
   const edges = r.poly.map((p, i) => [p, r.poly[(i + 1) % r.poly.length]] as [P2, P2]);
   const fix = new Uint8Array(W * H), white = new Uint8Array(W * H);
   const mmOf = (i: number): P2 => { const x = i % W, y = (i - x) / W; return M.toMM(X0 + x + 0.5, Z0 + y + 0.5); };
+  // 문 호 — 여닫이문 틀에 닿은 ¼ 원 흰 칸(문짝이 쓸고 가는 자리). 옆 세면대 · 변기와 한 덩어리로 읽혀 샤워 부스나 큰 세면대가 됐다
+  //   (사용자 도면 위 침실 욕실: 위 벽 세면대 + 오른쪽 벽 문 호가 한 덩어리 1,083 × 770). 문 폭은 표준 폭으로 넓혀 두기도 해 그림 크기로 가린다
+  const doorSegs: [P2, P2, number][] = [];
+  for (const o of h.openings) {
+    if (o.kind !== 'door') continue;
+    const wl = h.walls.find((q) => q.id === o.wall); if (!wl) continue;
+    const L = Math.hypot(wl.b[0] - wl.a[0], wl.b[1] - wl.a[1]); if (L < 1) continue;
+    const u: P2 = [(wl.b[0] - wl.a[0]) / L, (wl.b[1] - wl.a[1]) / L];
+    doorSegs.push([[wl.a[0] + u[0] * o.at, wl.a[1] + u[1] * o.at], [wl.a[0] + u[0] * (o.at + o.w), wl.a[1] + u[1] * (o.at + o.w)], wl.t]);
+  }
+  const inner = new Uint8Array(W * H), wIn = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) {
     const [x, z] = mmOf(i);
     if (!inPoly(r.poly, x, z) || edges.some(([a, b]) => segDist(x, z, a, b) < EDGE)) continue;
+    inner[i] = 1;
+    const k = ((Z0 + Math.floor(i / W)) * img.w + X0 + (i % W)) * 4;
+    if (isWhite(img.data, k)) wIn[i] = 1;
+  }
+  const swing = new Uint8Array(W * H);
+  if (doorSegs.length) {
+    const WL = label4(wIn, W, H), grp = new Map<number, number[]>();
+    for (let i = 0; i < W * H; i++) { const q = WL.lab[i]; if (q) { const g = grp.get(q); if (g) g.push(i); else grp.set(q, [i]); } }
+    for (const g of grp.values()) {
+      const gp = g.map(mmOf);
+      const x0 = Math.min(...gp.map((p) => p[0])) - sx / 2, x1 = Math.max(...gp.map((p) => p[0])) + sx / 2;
+      const z0 = Math.min(...gp.map((p) => p[1])) - sz / 2, z1 = Math.max(...gp.map((p) => p[1])) + sz / 2;
+      const bw = x1 - x0, bh = z1 - z0, fill = (g.length * sx * sz) / (bw * bh);
+      if (fill < 0.68 || fill > 0.88 || Math.min(bw, bh) < 300 || Math.max(bw, bh) > 1300) continue;
+      // 문틀에 닿았나 — 상자 모서리 하나가 문 구멍 선 위(벽 두께 절반 + 120 안)
+      const corners: P2[] = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]];
+      if (!doorSegs.some(([a, b, t]) => corners.some((c) => segDist(c[0], c[1], a, b) < t / 2 + 120))) continue;
+      for (const i of g) swing[i] = 1;
+    }
+  }
+  for (let i = 0; i < W * H; i++) {
+    if (!inner[i] || swing[i]) continue;
     const k = ((Z0 + Math.floor(i / W)) * img.w + X0 + (i % W)) * 4;
     if (isBlue(img.data, k)) continue;
     fix[i] = 1; if (isWhite(img.data, k)) white[i] = 1;
@@ -126,11 +158,12 @@ export function bathMarksRoom(img: Px, h: HouseInfo, r: HouseRoom): BathMark[] {
       const nn: P2 = vert ? [near > c ? 1 : -1, 0] : [0, near > c ? 1 : -1];
       const far = vert ? (nn[0] > 0 ? bx1 : bx0) : (nn[1] > 0 ? bz1 : bz0);
       // 물탱크 — 벽 가까이(380 안) 벽을 따라 길쭉한 꽉 찬 흰 칸(변기 탱크 네모 속). 세면대는 둥근 볼 · 상판뿐이라 이런 칸이 없다
+      //   길이 160 부터 — 도면 한 칸이 23mm 라 탱크 속 네모가 184 로 읽힌 변기가 세면대가 됐다(위 침실 욕실 왼쪽 벽)
       let tank: number | null = null;
       for (const q of boxes) {
         const al = vert ? q.z1 - q.z0 : q.x1 - q.x0, pe = vert ? q.x1 - q.x0 : q.z1 - q.z0;
         const dist = Math.abs((vert ? (q.x0 + q.x1) / 2 : (q.z0 + q.z1) / 2) - c), fill = q.a / (al * pe);
-        if (al >= 2.5 * pe && al >= 200 && al <= 650 && pe <= 200 && dist <= 380 && fill >= 0.6 && q.a >= 0.006e6) { tank = vert ? (q.z0 + q.z1) / 2 : (q.x0 + q.x1) / 2; break; }
+        if (al >= 2.5 * pe && al >= 160 && al <= 650 && pe <= 200 && dist <= 380 && fill >= 0.6 && q.a >= 0.006e6) { tank = vert ? (q.z0 + q.z1) / 2 : (q.x0 + q.x1) / 2; break; }
       }
       walls.push({ vert, c, nn, w: vert ? bz1 - bz0 : bx1 - bx0, d: Math.abs(far - c) - WALL_HALF, tank });
     }
@@ -161,7 +194,6 @@ export function bathMarksRoom(img: Px, h: HouseInfo, r: HouseRoom): BathMark[] {
       }
     } else kind = 'basin';
     const back: P2 = vert ? [c + nn[0] * WALL_HALF, along] : [along, c + nn[1] * WALL_HALF];
-    if (DEBUG) DEBUG.push({ room: r.id, kind, walls: walls.length, area: Math.round(area / 1e3) / 1e3 });
     out.push({ room: r.id, kind, c: [back[0] + nn[0] * d / 2, back[1] + nn[1] * d / 2], w: Math.round(w), d: Math.round(d), n: nn });
   }
   // 변기는 한 칸에 하나 — 2구 세면대 상판(볼 사이 칸막이 · 수전 자리 네모)이 탱크처럼 읽히기도 한다. 받침까지 쳐도 변기 덩어리는 1,150 을 넘지 않는다

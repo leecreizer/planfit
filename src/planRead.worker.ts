@@ -9,7 +9,7 @@ import { guessHousePx } from './houseGuess';
 import { mergeMarks, readBathsPx, readKitchenPx, readShaftsPx, type Px } from './houseRead';
 import { kitchenHouse, kitchenRoomOf } from './houseKitchen';
 import { fixBathsPx } from './houseBathFix';
-import { bathMarksPx } from './houseBathMarks';
+import { bathMarksPx, BATH_MARKS_V } from './houseBathMarks';
 import { buildScaled } from './houseScale';
 import { withDoorStyles } from './houseDoorStyle';
 
@@ -56,7 +56,7 @@ ctx.onmessage = (e) => {
     if (fx.notes.length) { h = fx.house; notes.push(...fx.notes); }
     // 욕실 기구 표시 — 그림에 그려진 변기 · 세면대 · 욕조 자리(houseBathMarks → houseBathLayout 이 그 자리에 놓는다)
     const bm = bathMarksPx(px, h);
-    if (bm.length) h = { ...h, bathMarks: bm };
+    h = { ...h, bathMarks: bm, bathMarksV: BATH_MARKS_V };
     ctx.postMessage({ id: j.id, stage: 'read', house: h, notes });
   } catch (err) {
     ctx.postMessage({ id: j.id, stage: 'error', error: String((err as Error)?.message ?? err) });

@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { fixBathsPx } from '../src/houseBathFix';
 import { bathMarksPx } from '../src/houseBathMarks';
+import { standardDoors } from '../src/houseDoors';
 import { bathLayout, type BathFixture } from '../src/houseBathLayout';
 import { inside } from '../src/houseKitchen';
 import type { HouseInfo, P2 } from '../src/house';
@@ -68,7 +69,18 @@ function common(h: HouseInfo, fx: BathFixture[], tag: string) {
   const tb = at('u5', 'tub');
   ok(!!tb && tb.c[0] < 6940 && same(tb, [0, 1]), `u5 욕조가 날개에 가로로 놓이지 않음 ${JSON.stringify(tb)}`);
   ok(same(at('u5', 'toilet'), [0, 1]) && same(at('u5', 'basin'), [0, -1]), 'u5 변기 · 세면대 자리');
-  console.log(`  도면 기구 표시 ${marks.length}개 → ${fx.filter((f) => ['u5', 'u23', 'u4-wc0'].includes(f.room)).map((f) => `${f.room} ${f.kind}`).join(' · ')}`);
+  // 위 침실 욕실(u13) — 위 벽 세면대 옆 문 호(o42, 오른쪽 벽)가 세면대와 한 덩어리로 읽히고(1,083 × 770) 왼쪽 벽 변기가 세면대로 읽혔다(탱크 속 네모 184).
+  //   변기 왼쪽 벽 · 세면대 위 벽(그림 볼 x 9,495 근처 · 문 호 안 들어감) · 아래 T 자 칸(x 9,010 ~ 9,910 · z 6,640 ~ 7,570)은 샤워 부스
+  const m13 = marks.filter((m) => m.room === 'u13');
+  ok(m13.filter((m) => m.kind === 'toilet').length === 1 && m13.filter((m) => m.kind === 'basin').length === 1, `u13 표시 ${m13.map((m) => m.kind)}`);
+  ok(m13.every((m) => m.d < 600), `u13 표시가 문 호까지 먹음 ${JSON.stringify(m13)}`);
+  const b13 = at('u13', 'basin'), s13 = at('u13', 'shower');
+  ok(same(at('u13', 'toilet'), [1, 0]) && same(b13, [0, 1]) && !!b13 && Math.abs(b13.c[0] - 9495) < 250, `u13 변기 · 세면대 자리 ${JSON.stringify(b13)}`);
+  ok(!!s13 && s13.c[0] > 9010 && s13.c[0] < 9910 && s13.c[1] > 6640, `u13 샤워 부스가 아래 칸에 없음 ${JSON.stringify(s13)}`);
+  // 문을 표준 폭(욕실 800)으로 넓힌 집에서도 같게 — 넓힌 문 폭으로 문 앞을 가리면 세면대까지 지워졌다(화면 집 욕실 u9)
+  const hs = standardDoors(h1).house, ms = bathMarksPx(px, hs).filter((m) => m.room === 'u13');
+  ok(ms.filter((m) => m.kind === 'toilet').length === 1 && ms.filter((m) => m.kind === 'basin').length === 1 && ms.every((m) => m.d < 600), `문 넓힌 집 u13 표시 ${JSON.stringify(ms)}`);
+  console.log(`  도면 기구 표시 ${marks.length}개 → ${fx.filter((f) => ['u5', 'u13', 'u23', 'u4-wc0'].includes(f.room)).map((f) => `${f.room} ${f.kind}`).join(' · ')}`);
   common(h, fx, '도면 표시');
 }
 // ② 만든 방 — 2,400 × 1,700 욕실(문은 짧은 벽), 2,000 × 1,400, 1,000 × 1,200 작은 화장실

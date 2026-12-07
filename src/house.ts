@@ -49,6 +49,8 @@ export interface HouseInfo {
   /** 욕실 기구 표시 — 도면 그림에 흰색으로 그려진 변기 · 세면대 · 욕조 · 샤워 자리(houseBathMarks). 있으면 욕실 기구를 그 자리에 놓는다(houseBathLayout).
    *  사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어 수정해」 — 도면은 세면대 위 · 변기 아래인데 거꾸로 놓였다 */
   bathMarks?: { room: string; kind: 'tub' | 'shower' | 'toilet' | 'basin'; c: P2; w: number; d: number; n: P2 }[];
+  /** 기구 표시를 읽은 판(houseBathMarks BATH_MARKS_V) — 낮으면 저장된 도면 그림에서 다시 읽는다 */
+  bathMarksV?: number;
   /** 한 방 안의 구역 — 복도 · 통로를 거실에 합쳐도(한 공간) 상품 · 설비를 놓을 때는 구분한다: 거실 본체에는 TV · 에어컨 · 패널, 복도 · 통로는 비워 둔다.
    *  room = 방 id, name = '거실'(본체) · '복도' · '통로'. 사용자 2026-11-19 「복도도 거실로 봐야함」 → 「상품을 정확하게 배치하려면 구분하는게 좋은가?」 */
   zones?: { room: string; name: string; poly: P2[] }[];

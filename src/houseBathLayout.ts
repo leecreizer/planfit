@@ -181,7 +181,10 @@ function wingOf(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c: P2 }[
     const e = edges[i], pv = edges[(i - 1 + edges.length) % edges.length], nx = edges[(i + 1) % edges.length];
     if (pv.u[0] * e.n[0] + pv.u[1] * e.n[1] > -0.99 || nx.u[0] * e.n[0] + nx.u[1] * e.n[1] < 0.99) continue;   // 옆 변이 e 에서 방 안쪽으로 뻗는다
     const depth = Math.min(pv.L, nx.L);
-    if (Math.abs(pv.L - nx.L) < 300 || depth < WING_MIN || depth > WING_MAX || e.L < WING_LEN[0] || e.L > WING_LEN[1]) continue;
+    // 옆 변 길이가 같으면 보통 네모 방의 짧은 끝 — 단 날개 양옆으로 방이 더 이어지면(T 자로 튀어나온 칸) 날개다(사용자 도면 위 침실 욕실 아래 칸)
+    const e2 = edges[(i + 2) % edges.length], p2 = edges[(i - 2 + edges.length) % edges.length];
+    const tee = e2.u[0] * e.u[0] + e2.u[1] * e.u[1] > 0.99 && p2.u[0] * e.u[0] + p2.u[1] * e.u[1] > 0.99;
+    if ((Math.abs(pv.L - nx.L) < 300 && !tee) || depth < WING_MIN || depth > WING_MAX || e.L < WING_LEN[0] || e.L > WING_LEN[1]) continue;
     if (!backed(e, 0, e.L, walls, doors) || !backed(pv, pv.L - depth, pv.L, walls, doors) || !backed(nx, 0, depth, walls, doors)) continue;
     const x0 = Math.min(e.p[0], e.q[0], e.p[0] + e.n[0] * depth), x1 = Math.max(e.p[0], e.q[0], e.p[0] + e.n[0] * depth);
     const z0 = Math.min(e.p[1], e.q[1], e.p[1] + e.n[1] * depth), z1 = Math.max(e.p[1], e.q[1], e.p[1] + e.n[1] * depth);
@@ -201,7 +204,7 @@ function wingShower(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c: P
 }
 
 type Mark = NonNullable<HouseInfo['bathMarks']>[number];
-// 변기 · 세면대 먼저 — 그림에서 또렷하다. 욕조 · 샤워 덩어리는 옆 세면대와 붙어 크게 읽히기도 한다(사용자 도면 위 침실 욕실 ¼ 원 샤워 + 세면대)
+// 변기 · 세면대 먼저 — 그림에서 또렷하다. 욕조 · 샤워 덩어리는 옆 기구와 붙어 크게 읽히기도 한다(문 호가 세면대와 붙어 샤워로 읽히던 것은 houseBathMarks 가 문 호를 빼서 고침)
 const MARK_ORDER: Record<BathKind, number> = { toilet: 0, basin: 1, tub: 2, shower: 3 };
 /** 도면에 그려진 기구를 그 벽 · 그 자리에 — 하나라도 못 놓으면 null(규칙대로 놓는다) */
 function markedLayout(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c: P2 }[], marks: Mark[]): Placed[] | null {
