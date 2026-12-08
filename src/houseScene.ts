@@ -11,7 +11,7 @@ import { buildHouse3D } from '@floorplan/house3d';
 import { restyleDoors, restyleWindows } from './houseDoorModels';
 import { cellOutline, inside, largestRect } from './houseKitchen';
 import { roomCeiling } from './houseCeil';
-import { openAirIds, terraceIds, type HouseInfo, type P2 } from './house';
+import { openAirIds, terraceIds, type HouseInfo, type HouseWall, type P2 } from './house';
 
 /** 문 자리 바닥 — 문을 밀어서 여는 쪽 방(문짝이 넘어가는 방의 반대편)이 문 자리(문 폭 × 벽 두께)를 다 갖는다. 방 다각형은 벽 중심선이라 문 자리 바닥이 벽 한가운데에서
  *  두 방(마루 · 타일)으로 갈렸다(사용자 2026-11-20 「공간이 구분될때 벽가운데로 잘리는데 도어 열림방향을 보고 벽을 포함해서 만들어」).
@@ -47,6 +47,87 @@ export function doorwayRooms(h: HouseInfo): HouseInfo {
   }
   return rooms === h.rooms ? h : { ...h, rooms };
 }
+/** 기둥(막힌 공간) — 둘레를 따라 그어진 벽(두께가 제각각)과 속 채움이 따로 서서 면이 계단처럼 꺾이고 윗면이 테 + 속으로 갈렸다
+ *  (사용자 2026-12-08 「기둥 벽이 이상하게 생성됨」 「서재 기둥 얘기다」). 네모 기둥은 둘레 벽 바깥 면(가장 두꺼운 벽 기준)까지 한 상자로 맞추고,
+ *  둘레를 따라가던 벽은 상자 밖으로 나간 부분만 남긴 뒤, 상자 둘레를 같은 두께(RING)의 벽 고리로 다시 세운다 — 면은 벽이라 마감(욕실 타일 · 벽지) · 라이트맵을 그대로 받고, 속은 막힌 덩어리.
+ *  개구부가 달린 벽은 그대로 두고 그 변엔 고리를 세우지 않는다. 집 3D 를 세울 때만 쓴다 */
+/** 기둥 둘레 벽 고리 두께(mm) */
+const RING = 100;
+/** 이보다 작은 기둥 · 벽 면 어긋남은 단차로 두지 않고 평평하게 맞춘다(mm) */
+const SNAP = 50;
+export function solidColumns(h: HouseInfo): HouseInfo {
+  let walls = h.walls, changed = false;
+  const rooms = h.rooms.map((r) => {
+    if (!r.blocked || r.poly.length !== 4) return r;
+    const xs = r.poly.map((p) => p[0]), zs = r.poly.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    if (!r.poly.every((p) => (Math.abs(p[0] - x0) < 1 || Math.abs(p[0] - x1) < 1) && (Math.abs(p[1] - z0) < 1 || Math.abs(p[1] - z1) < 1))) return r;
+    // 둘레 네 변(가로 변 = z 고정, 세로 변 = x 고정)마다 그 위를 지나는 벽
+    const edges = [{ hz: true, c: z0, lo: x0, hi: x1, out: -1 }, { hz: true, c: z1, lo: x0, hi: x1, out: 1 }, { hz: false, c: x0, lo: z0, hi: z1, out: -1 }, { hz: false, c: x1, lo: z0, hi: z1, out: 1 }];
+    const grow = [0, 0, 0, 0];   // z0 · z1 · x0 · x1 쪽으로 키울 만큼
+    const along: { w: HouseWall; e: typeof edges[number] }[] = [];
+    for (const w of walls) {
+      const hz = Math.abs(w.a[1] - w.b[1]) < 1, vt = Math.abs(w.a[0] - w.b[0]) < 1;
+      if (hz === vt) continue;
+      for (const [i, e] of edges.entries()) {
+        if (e.hz !== hz || Math.abs((hz ? w.a[1] : w.a[0]) - e.c) > 1) continue;
+        const k = hz ? 0 : 1, a = Math.min(w.a[k], w.b[k]), b = Math.max(w.a[k], w.b[k]);
+        const ov = Math.min(b, e.hi) - Math.max(a, e.lo);
+        if (ov < -1) continue;
+        if (ov >= 50) grow[i] = Math.max(grow[i], w.t / 2);   // 변을 따라 겹치는 벽만 두께를 더한다(같은 줄로 모서리에 닿기만 한 벽은 잘라 내기만)
+        along.push({ w, e });
+      }
+    }
+    if (!along.length) return r;
+    let bx0 = x0 - grow[2], bx1 = x1 + grow[3], bz0 = z0 - grow[0], bz1 = z1 + grow[1];
+    // 눈에 안 띄는 단차는 평평하게 — 기둥 끝에서 같은 방향으로 이어 나가는 벽의 면이 기둥 면과 SNAP 이하로 어긋나면 기둥 면을 그 벽 면에 맞춘다
+    //   (사용자 2026-12-08 「단차가 있는게 맞아?」 「눈에 확실한 단차가 아니면 평평하게 이어져야」 — 드레스룸 벽 140 · 기둥 쪽 벽 270 이라 15mm 어긋났다)
+    const snap = (vert: boolean, side: -1 | 1, f: number) => {
+      const lo = vert ? bz0 : bx0, hi = vert ? bz1 : bx1;
+      let best = f, bd = Infinity;
+      for (const w of walls) {
+        if (along.some((q) => q.w === w)) continue;
+        const wv = Math.abs(w.a[0] - w.b[0]) < 1, wh = Math.abs(w.a[1] - w.b[1]) < 1;
+        if (wv === wh || wv !== vert) continue;                    // 면과 나란한 벽
+        const k = vert ? 1 : 0, a = Math.min(w.a[k], w.b[k]), b = Math.max(w.a[k], w.b[k]);
+        if (a > hi + 1 || b < lo - 1 || (a >= lo - 1 && b <= hi + 1)) continue;   // 기둥에 닿고 기둥 밖으로 이어 나가는 벽만
+        const wf = (vert ? w.a[0] : w.a[1]) + side * w.t / 2, d = Math.abs(wf - f);
+        if (d > 0.5 && d <= SNAP && d < bd) { best = wf; bd = d; }
+      }
+      return best;
+    };
+    [bx0, bx1, bz0, bz1] = [snap(true, -1, bx0), snap(true, 1, bx1), snap(false, -1, bz0), snap(false, 1, bz1)];
+    // 둘레 벽 — 키운 기둥 밖으로 나간 부분만 남긴다(벽 방향 구간 [bx0, bx1] 또는 [bz0, bz1] 을 잘라 냄)
+    const out: HouseWall[] = [];
+    for (const w of walls) {
+      const hit = along.find((q) => q.w === w);
+      if (!hit || h.openings.some((o) => o.wall === w.id)) { out.push(w); continue; }
+      const hz = hit.e.hz, k = hz ? 0 : 1, cut0 = hz ? bx0 : bz0, cut1 = hz ? bx1 : bz1;
+      const a = Math.min(w.a[k], w.b[k]), b = Math.max(w.a[k], w.b[k]);
+      const at = (v: number): P2 => (hz ? [v, w.a[1]] : [w.a[0], v]);
+      // 남는 조각 — 원래 끝은 원래 연장값, 잘린 끝(기둥 속)은 0
+      const fwd = w.a[k] <= w.b[k], extLo = fwd ? w.ea : w.eb, extHi = fwd ? w.eb : w.ea;
+      // 짧은 조각(두께 이하)은 바깥 끝이 다른 벽과 이어질 때만 남긴다 — 버리면 벽에 틈이 나고(부엌 뒤 85mm), 끝이 막힌 자투리는 기둥 밑에 튀어나온다
+      const joins = (v: number) => walls.some((q) => q !== w && !along.some((g) => g.w === q) && [q.a, q.b].some((p) => Math.hypot(p[0] - at(v)[0], p[1] - at(v)[1]) <= w.t / 2));
+      if (cut0 - a > w.t || (cut0 - a > 1 && joins(a))) out.push({ ...w, id: w.id + '~a', a: at(a), b: at(Math.min(cut0, b)), ea: extLo, eb: 0 });
+      if (b - cut1 > w.t || (b - cut1 > 1 && joins(b))) out.push({ ...w, id: w.id + '~b', a: at(Math.max(cut1, a)), b: at(b), ea: 0, eb: extHi });
+      changed = true;
+    }
+    // 상자 둘레 벽 고리(개구부 벽이 남은 변 제외) — 가로 벽이 모서리까지 덮고 세로 벽은 그 사이
+    const T = Math.min(RING, (bx1 - bx0) / 2, (bz1 - bz0) / 2), hT = T / 2;
+    const keep = (i: number) => !along.some((q) => q.e === edges[i] && h.openings.some((o) => o.wall === q.w.id));
+    const ring: HouseWall[] = [];
+    if (keep(0)) ring.push({ id: r.id + '~z0', a: [bx0 + hT, bz0 + hT], b: [bx1 - hT, bz0 + hT], t: T, ea: hT, eb: hT });
+    if (keep(1)) ring.push({ id: r.id + '~z1', a: [bx0 + hT, bz1 - hT], b: [bx1 - hT, bz1 - hT], t: T, ea: hT, eb: hT });
+    if (keep(2)) ring.push({ id: r.id + '~x0', a: [bx0 + hT, bz0 + hT], b: [bx0 + hT, bz1 - hT], t: T, ea: 0, eb: 0 });
+    if (keep(3)) ring.push({ id: r.id + '~x1', a: [bx1 - hT, bz0 + hT], b: [bx1 - hT, bz1 - hT], t: T, ea: 0, eb: 0 });
+    walls = [...out, ...ring];
+    changed = true;
+    // 속 덩어리는 고리 벽 면과 겹치지 않게 1mm 안쪽(윗면 뚜껑은 상자 전체를 덮는다)
+    return { ...r, poly: [[bx0 + 1, bz0 + 1], [bx1 - 1, bz0 + 1], [bx1 - 1, bz1 - 1], [bx0 + 1, bz1 - 1]] as P2[] };
+  });
+  return changed ? { ...h, walls, rooms } : h;
+}
 import { textureOwn } from './cabinet3d';
 import { wallpaperOf, type Design, type WallSpace } from './plan';
 
@@ -67,8 +148,10 @@ const PAINT = '#f6f6f4';
 /** 부엌 엔진 둘레 집 3D(엔진 좌표, m). 집 모드가 아니면 null */
 export function houseAround(d: Design, surf?: HouseSurf, base = ''): THREE.Group | null {
   if (!d.house || !d.houseAt) return null;
-  const at = d.houseAt, h = doorwayRooms(d.house as HouseInfo) as typeof d.house, H = d.room.h;
+  const at = d.houseAt, h = solidColumns(doorwayRooms(d.house as HouseInfo)) as typeof d.house, H = d.room.h;
   const g = buildHouse3D(h as Parameters<typeof buildHouse3D>[0], d.houseAt, { H, labels: true });
+  // 막힌 덩어리(기둥) 윗면 뚜껑엔 벽 윗면 표시가 없어 따로 빛을 받아 회색으로 떴다(검은 벽 윗면 테 안에 회색 속) — 벽 윗면과 같게
+  for (const c of g.children) { const m = c as THREE.Mesh; if (m.isMesh && !m.userData.house && m.geometry.type === 'ShapeGeometry' && Math.abs(m.position.y - (H + 4) * S) < 1e-6) m.userData.house = 'wall-top'; }
   // 문 종류 — 양여닫이 · 미닫이 모델로 바꿔 끼우고, 모든 문 바닥에 열림 영역(사용자 2026-12-04)
   restyleDoors(g, h as HouseInfo, at);
   // 창 · 유리 미닫이 — 바깥벽 이중창 · 실내 단창(블렌더 부품)
