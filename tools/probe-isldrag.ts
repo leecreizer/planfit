@@ -71,12 +71,13 @@ console.log(`아일랜드 끌기 경우 ${n} · 배치안 없음 ${none} · 붙�
     return { x0: Math.min(...ps.map((q) => q[0])), z0: Math.min(...ps.map((q) => q[1])), x1: Math.max(...ps.map((q) => q[0])), z1: Math.max(...ps.map((q) => q[1])) };
   };
   const cross = (a: R, b: R) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) > 1;
-  // 왼쪽 · 정면 · 오른쪽(냉장고 · 키큰장 줄). 정면 벽은 돌출(기둥 · 덕트) 때문에 1,800 까지, 왼쪽 벽 장은 코너부터 2,700 까지만.
+  // 왼쪽 · 정면. 정면 벽은 돌출(기둥 · 덕트) 때문에 1,800 까지, 왼쪽 벽 장은 코너부터 2,700 까지만.
   //   아일랜드 코너장이 벽 줄에 들어가면(1,100) 왼쪽 벽에 싱크가 안 남고, 아일랜드 쪽이면(650) 남는 길이
   for (const room of [{ w: 3600, d: 3800, h: 2400 }, { w: 3500, d: 4000, h: 2400 }]) {
     const base = {
-      ...defaultDesign(), room, layout: 'walls', walls: [3, 0, 1], openWall: 2, island: true, fix: undefined, tallOnly: [1], fridgeAt: { wall: 1, end: 'start' },
-      runLen: { 1: { len: 2900 }, 3: { len: 2700 } },
+      // ㄱ자(왼쪽 · 정면) — ㄷ자엔 아일랜드를 붙이지 않는다(사용자 2026-12-08 「그런 유형은 없어」, 아래 ㄷ자 확인)
+      ...defaultDesign(), room, layout: 'walls', walls: [3, 0], openWall: 2, island: true, fix: undefined,
+      runLen: { 3: { len: 2700 } },
       openings: [{ id: 'a', kind: 'bump', wall: 0, t: 1800, w: room.w - 1800, h: 2400, sill: 0, into: 860 }],
     } as unknown as Design;
     // 왼쪽 벽 줄 끝 = 코너에서 2,700. 아일랜드 뒤가 그 끝에 오는 자리(앞면이 위 = 줄 쪽) 안팎
@@ -104,4 +105,20 @@ console.log(`아일랜드 끌기 경우 ${n} · 배치안 없음 ${none} · 붙�
   }
   console.log(out2.map((s) => '  ' + s).join('\n'));
   console.log(`줄 끝 붙임 경우 ${m} · 아일랜드 코너장 없음 ${noIsl} · 벽 줄 코너장 ${wallCorner} · 싱크 쿡탑 옮겨짐 ${moved} · 벽에 안 닿음 ${notWall} · 겹침 ${hit}`);
+  // ㄷ자(왼쪽 · 정면 · 오른쪽 냉장고 · 키큰장 줄)엔 붙이지 않는다 — 코너 옆에 코너장이 또 붙는 유형은 없다(사용자 2026-12-08)
+  let u = 0, uAtt = 0, uExtra = 0;
+  for (const room of [{ w: 3600, d: 3800, h: 2400 }, { w: 4440, d: 3070, h: 2400 }]) {
+    const base = { ...defaultDesign(), room, layout: 'walls', walls: [3, 0, 1], openWall: 2, island: true, fix: undefined, tallOnly: [1], fridgeAt: { wall: 1, end: 'start' } } as unknown as Design;
+    for (const series of ['EO', 'KB'] as const) for (const x of [700, 1100, 1500, 1900, 2300]) for (const z of [900, 1300, 1700, 2100]) {
+      const d = { ...base, islandCfg: { ...base.islandCfg, len: 1200, pos: { x, z, rot: 0 } } } as Design;
+      const c = autoPlan(d, cat, series)[0];
+      if (!c) continue;
+      u++;
+      if (c.island?.attached != null) { uAtt++; note2(`ㄷ자 ${room.w}×${room.d}/${series} (${x},${z}) — 아일랜드가 붙음`); }
+      // 코너장은 벽 코너마다 하나까지
+      if (c.items.filter((it) => /^corner/.test(it.key)).length > 2) { uExtra++; note2(`ㄷ자 ${room.w}×${room.d}/${series} (${x},${z}) — 코너장 ${c.items.filter((it) => /^corner/.test(it.key)).length}개`); }
+    }
+  }
+  if (uAtt || uExtra) console.log(out2.slice(-4).map((s) => '  ' + s).join(' / '));
+  console.log(`ㄷ자 경우 ${u} · 붙음 ${uAtt} · 코너장 넘침 ${uExtra}`);
 }

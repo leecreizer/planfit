@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fixBathsPx } from '../src/houseBathFix';
 import { bathMarksPx } from '../src/houseBathMarks';
 import { standardDoors } from '../src/houseDoors';
-import { bathLayout, type BathFixture } from '../src/houseBathLayout';
+import { bathLayout, tubFaucetAt, tubDrainEnd, type BathFixture } from '../src/houseBathLayout';
 import { inside } from '../src/houseKitchen';
 import type { HouseInfo, P2 } from '../src/house';
 let n = 0, bad = 0;
@@ -65,9 +65,10 @@ function common(h: HouseInfo, fx: BathFixture[], tag: string) {
   ok(!!sh && sh.c[0] > 17370 && sh.c[1] > 6530 && sh.w >= 900 && sh.d >= 700, `u23 샤워 부스가 날개를 채우지 않음 ${JSON.stringify(sh)}`);
   // 작은 화장실(u4-wc0) — 변기 왼쪽 벽 · 세면대 오른쪽 벽
   ok(same(at('u4-wc0', 'toilet'), [1, 0]) && same(at('u4-wc0', 'basin'), [-1, 0]), 'u4-wc0 변기 · 세면대 자리 뒤바뀜');
-  // 부부욕실(u5) — 욕조는 날개(x < 6,940)에 가로, 변기 위 벽, 2구 세면대 아래 벽
+  // 부부욕실(u5) — 욕조는 날개(x 5,810 ~ 6,940 · z 9,960 ~ 11,660)의 긴 왼쪽 벽을 따라 앞뒤 벽 사이 꽉 차게(사용자 2026-12-08 「욕조형태가 저게 아니야
+  //   원래 길쭉한걸로 배치하고 공간 길이에 맞게 배치해」 — 그림 크기대로 1,000 × 986 네모 욕조가 됐었다), 변기 위 벽, 2구 세면대 아래 벽
   const tb = at('u5', 'tub');
-  ok(!!tb && tb.c[0] < 6940 && same(tb, [0, 1]), `u5 욕조가 날개에 가로로 놓이지 않음 ${JSON.stringify(tb)}`);
+  ok(!!tb && tb.c[0] < 6940 && same(tb, [1, 0]) && Math.abs(tb.w - (11660 - 9960 - 120)) < 1 && tb.d <= 800, `u5 욕조가 날개 긴 벽에 꽉 차게 놓이지 않음 ${JSON.stringify(tb)}`);
   ok(same(at('u5', 'toilet'), [0, 1]) && same(at('u5', 'basin'), [0, -1]), 'u5 변기 · 세면대 자리');
   // 위 침실 욕실(u13) — 위 벽 세면대 옆 문 호(o42, 오른쪽 벽)가 세면대와 한 덩어리로 읽히고(1,083 × 770) 왼쪽 벽 변기가 세면대로 읽혔다(탱크 속 네모 184).
   //   변기 왼쪽 벽 · 세면대 위 벽(그림 볼 x 9,495 근처 · 문 호 안 들어감) · 아래 T 자 칸(x 9,010 ~ 9,910 · z 6,640 ~ 7,570)은 샤워 부스
@@ -92,5 +93,24 @@ for (const [W, D, need] of [[2400, 1700, ['toilet', 'basin', 'tub|shower']], [20
   console.log(`  ${W} × ${D} → ${kinds.join(' · ')}`);
   for (const k of need) ok(k.split('|').some((q) => kinds.includes(q as BathFixture['kind'])), `${W} × ${D} ${k} 없음 (${kinds})`);
   common(h, fx, `${W}×${D}`);
+}
+// ④ 욕조는 길쭉하게 · 칸 길이에 맞게 — 앞뒤가 벽으로 막힌 칸(1,200 × 1,800 날개)이면 긴 벽을 꽉 채운다. 수전은 욕조가 붙은 벽 가운데
+{
+  // 2,800 × 2,400 욕실 왼쪽에 1,200 × 1,800 칸(욕조 자리, 위가 600 짧다) — 문은 오른쪽 벽 아래
+  const p: P2[] = [[0, 600], [1200, 600], [1200, 0], [2800, 0], [2800, 2400], [0, 2400]];
+  const walls = p.map((a, i) => ({ id: `w${i}`, a, b: p[(i + 1) % p.length], t: 120 }));
+  const h = { v: 1, scale: 20, img: { w: 1, h: 1 }, walls, openings: [{ id: 'd0', wall: 'w3', at: 1500, w: 750, kind: 'door' as const }], rooms: [{ id: 'b', name: '욕실', kind: 'bath' as const, poly: p }], marks: { counter: [] }, notes: [] } as HouseInfo;
+  const fx = bathLayout(h), tub = fx.find((f) => f.kind === 'tub');
+  console.log(`  칸 있는 욕실 → ${fx.map((f) => `${f.kind} ${f.w}×${f.d}`).join(' · ')}`);
+  ok(!!tub && tub.w >= 1400 && tub.d <= 800 && tub.w > tub.d * 1.8, `욕조가 길쭉하지 않음 ${JSON.stringify(tub)}`);
+  ok(!!tub && Math.abs(Math.abs(tub.n[0]) - 1) < 0.01 && Math.abs(tub.w - (2400 - 600 - 120)) < 1, `욕조가 칸 긴 벽을 꽉 채우지 않음 ${JSON.stringify(tub)}`);
+  common(h, fx, '칸 욕실');
+  // 수전 — 욕조 배수구 쪽 끝 벽 가운데(욕조 폭 가운데), 물은 욕조 길이 쪽으로(사용자 2026-12-08 「욕조와 같이 배치될때는 욕조 배수구쪽 벽 중앙에 배치해」).
+  //   배수구 쪽 끝은 막힌 쪽 — 한쪽 끝만 트였으면 반대쪽(tubDrainEnd)
+  for (const [w, d] of [[1500, 750], [1880, 700]]) for (const end of [1, -1] as const) {
+    const f = tubFaucetAt(w, d, end);
+    ok(Math.abs(f.x - end * w / 2) < 1 && Math.abs(f.z) < 1 && f.dir[0] === -end && f.dir[1] === 0, `욕조 수전이 배수구 쪽 끝 벽 가운데가 아님 ${w}×${d} 끝 ${end} → ${JSON.stringify(f)}`);
+  }
+  ok(tubDrainEnd(false, false) === 1 && tubDrainEnd(true, false) === -1 && tubDrainEnd(false, true) === 1, '욕조 배수구 쪽 끝이 트인 쪽으로 감');
 }
 console.log(`욕실 기구 자리 ${n} · 어긋남 ${bad}`);

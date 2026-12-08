@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import type { Design } from './plan';
 import type { HouseInfo, P2 } from './house';
-import { bathLayout, type BathFixture } from './houseBathLayout';
+import { bathLayout, showerLayout, tubDrainEnd, tubFaucetAt, type BathFixture } from './houseBathLayout';
 import { gltfLoader } from './gltf';
 import { shareTree } from './dispose';
 
@@ -63,16 +63,17 @@ function cyl(m: THREE.Material, r: number, h: number, x: number, y: number, z: n
 
 // 모양 — 원점 = 바닥 자리 가운데, +z = 앞(방 쪽), x = 벽을 따라. 뒤 = -d/2
 
-/** 욕조 — 높이 550, 테두리 두께 80, 안 바닥 120. 수전은 한쪽 끝 테두리 위 */
-function buildTub(m: M, w: number, d: number): THREE.Group {
+/** 욕조 — 높이 550, 테두리 두께 80, 안 바닥 120. 수전 · 배수구는 배수구 쪽 끝(end) — 수전은 그 끝 테두리 위 가운데 */
+function buildTub(m: M, w: number, d: number, end: 1 | -1): THREE.Group {
   const g = new THREE.Group(), H = 550, T = 80;
   g.add(box(m.china, w, 120, d, 0, 60, 0));
   g.add(box(m.china, w, H, T, 0, H / 2, -d / 2 + T / 2), box(m.china, w, H, T, 0, H / 2, d / 2 - T / 2));
   g.add(box(m.china, T, H, d - 2 * T, -w / 2 + T / 2, H / 2, 0), box(m.china, T, H, d - 2 * T, w / 2 - T / 2, H / 2, 0));
   g.add(box(m.inner, w - 2 * T, 4, d - 2 * T, 0, 122, 0));
   // 수전 — 몸통 + 토수구
-  g.add(cyl(m.chrome, 22, 110, w / 2 - 160, H + 55, -d / 2 + T / 2, 1, 16), box(m.chrome, 30, 24, 150, w / 2 - 160, H + 100, -d / 2 + T / 2 + 70));
-  g.add(cyl(m.dark, 28, 3, -w / 2 + 220, 124, 0, 1, 16));   // 배수구
+  const fx = tubFaucetAt(w, d, end).x - end * T / 2;   // 배수구 쪽 끝 테두리 위 가운데, 토수구는 욕조 안쪽으로
+  g.add(cyl(m.chrome, 22, 110, fx, H + 55, 0, 1, 16), box(m.chrome, 150, 24, 30, fx - end * 70, H + 100, 0));
+  g.add(cyl(m.dark, 28, 3, end * (w / 2 - 220), 124, 0, 1, 16));   // 배수구
   return g;
 }
 
@@ -142,20 +143,24 @@ function hvBasin(w: number, d: number): THREE.Group {
   return g;
 }
 
-/** 욕조 — 모델 긴 축(z)을 벽을 따라(x)로, 앞치마(+x)를 앞(+z)으로: y 축 -90°. 자리 크기에 맞춰 늘림. 배수구 쪽 끝 위 벽에 해바라기 샤워 수전 */
-function hvTub(w: number, d: number): THREE.Group {
+/** 욕조 — 모델 긴 축(z)을 벽을 따라(x)로, 앞치마(+x)를 앞(+z)으로: y 축 -90°(배수구 = 로컬 +x 끝). 자리 크기에 맞춰 늘림.
+ *  배수구 쪽 끝(end — 막힌 벽 쪽, -1 이면 모델을 거울로 뒤집음) 벽 가운데에 해바라기 샤워 수전(tubFaucetAt) */
+function hvTub(w: number, d: number, end: 1 | -1): THREE.Group {
   const g = new THREE.Group(), W = w * S, D = d * S, t = H('tub');
-  t.rotation.y = -Math.PI / 2; t.scale.set(D / 0.7, 1, W / 1.5); g.add(t);
-  const sh = H('shower_set'); sh.position.set(0.48 * W / 1.5, 0.85, -D / 2); g.add(sh);
+  t.rotation.y = -Math.PI / 2; t.scale.set(D / 0.7, 1, end * W / 1.5); g.add(t);
+  const fx = tubFaucetAt(w, d, end);
+  const sh = H('shower_set'); sh.position.set(fx.x * S, 0.85, fx.z * S); sh.rotation.y = Math.atan2(fx.dir[0], fx.dir[1]); g.add(sh);
   return g;
 }
 
-/** 샤워 — 바닥 배수구 · 뒤 벽 해바라기 샤워 수전 · 유리 파티션. 옆이 트였으면(openP = +x 쪽, openM = -x 쪽) 그 옆에 세로 유리(뒤 벽에서 600) + 지지 바는 반대쪽 벽으로,
+/** 샤워 — 바닥 배수구 · 해바라기 샤워 수전(고정 유리가 붙은 벽 — showerLayout) · 유리 파티션. 옆이 트였으면(openP = +x 쪽, openM = -x 쪽) 그 옆에 세로 유리(뒤 벽에서 600) + 지지 바는 반대쪽 벽으로,
  *  양옆이 다 막혔으면 앞에 유리(한쪽 600, 나머지는 드나드는 자리) + 지지 바는 뒤 벽으로 */
 function hvShower(w: number, d: number, openP: boolean, openM: boolean): THREE.Group {
   const g = new THREE.Group(), W = w * S, D = d * S;
   g.add(H('drain'));
-  const sh = H('shower_set'); sh.position.set(0, 0.85, -D / 2); g.add(sh);
+  // 수전 — 고정 유리가 붙은 벽에(유리 · 드나드는 자리를 마주 보지 않게). 모델은 벽에서 +z 로 나온다
+  const fx = showerLayout(w, d, openP, openM).faucet;
+  const sh = H('shower_set'); sh.position.set(fx.x * S, 0.85, fx.z * S); sh.rotation.y = Math.atan2(fx.dir[0], fx.dir[1]); g.add(sh);
   const p = H('partition');
   if (openP || openM) { p.scale.set((openP ? 1 : -1) * (W / 2) / 0.35, 1, 1); p.position.z = -D / 2 + 0.3; }
   else { p.rotation.y = -Math.PI / 2; p.scale.set((D / 2) / 0.35, 1, 1); p.position.x = -W / 2 + 0.3; }
@@ -186,8 +191,8 @@ export function houseBath(d: Design): THREE.Group | null {
     const side = (k: number) => inPoly(r.poly, f.c[0] + left[0] * k * (f.w / 2 + 150), f.c[1] + left[1] * k * (f.w / 2 + 150));
     // 로컬 +x = 왼쪽(left) — side(1) 이 +x 쪽
     const o = hv
-      ? (f.kind === 'tub' ? hvTub(f.w, f.d) : f.kind === 'shower' ? hvShower(f.w, f.d, side(1), side(-1)) : f.kind === 'toilet' ? hvToilet(f.w, f.d) : hvBasin(f.w, f.d))
-      : (f.kind === 'tub' ? buildTub(m, f.w, f.d) : f.kind === 'shower' ? buildShower(m, f.w, f.d, side(1), side(-1)) : f.kind === 'toilet' ? buildToilet(m, f.w, f.d) : buildBasin(m, f.w, f.d));
+      ? (f.kind === 'tub' ? hvTub(f.w, f.d, tubDrainEnd(side(1), side(-1))) : f.kind === 'shower' ? hvShower(f.w, f.d, side(1), side(-1)) : f.kind === 'toilet' ? hvToilet(f.w, f.d) : hvBasin(f.w, f.d))
+      : (f.kind === 'tub' ? buildTub(m, f.w, f.d, tubDrainEnd(side(1), side(-1))) : f.kind === 'shower' ? buildShower(m, f.w, f.d, side(1), side(-1)) : f.kind === 'toilet' ? buildToilet(m, f.w, f.d) : buildBasin(m, f.w, f.d));
     if (!hv) hvMissed = true;
     o.name = `bath-${f.kind}`;
     o.position.set((f.c[0] - at.x) * S, 0, (f.c[1] - at.z) * S);

@@ -1,7 +1,7 @@
 {
   "name": "planfit",
   "private": true,
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "플랜핏 — 도면을 자동으로 읽어 모든 공간에 맞춰 가구를 자동 배치(부엌 · 붙박이장 · 집 전체 3D)",
   "type": "module",
   "scripts": {

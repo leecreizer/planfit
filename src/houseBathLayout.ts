@@ -145,22 +145,25 @@ function tryLayout(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c: P2
   // 기구마다 점수 높은 자리 몇 곳씩 되짚어 본다 — 첫 기구를 가장 좋은 자리에 박으면 나머지가 못 들어가는 방이 있다(사용자 도면 위 침실 욕실)
   const cands = (it: { kind: BathKind; w: number; d: number }, placed: Placed[]): { p: Placed; score: number }[] => {
     const out: { p: Placed; score: number }[] = [];
-    for (const e of edges) {
-      if (e.L < it.w + 2 * WALL_HALF - 1) continue;
+    for (let ei = 0; ei < edges.length; ei++) {
+      const e = edges[ei];
+      // 욕조는 앞뒤가 막힌 칸 벽이면 그 길이를 꽉 채운다
+      const W = (it.kind === 'tub' ? tubSpan(edges, ei, walls, doors, it.d) : null) ?? it.w;
+      if (e.L < W + 2 * WALL_HALF - 1) continue;
       const ss: number[] = [];
-      for (let s = WALL_HALF; s <= e.L - WALL_HALF - it.w + 0.5; s += STEP) ss.push(s);
-      ss.push(e.L - WALL_HALF - it.w);
+      for (let s = WALL_HALF; s <= e.L - WALL_HALF - W + 0.5; s += STEP) ss.push(s);
+      ss.push(e.L - WALL_HALF - W);
       for (const s of ss) {
         if (s < -0.5) continue;
-        const { f, fr, c } = footprint(e, s, it.w, it.d, tier.front);
+        const { f, fr, c } = footprint(e, s, W, it.d, tier.front);
         if (!rectIn(poly, grow(f, WALL_HALF - 1))) continue;
-        if (!backed(e, s, s + it.w, walls, doors)) continue;
+        if (!backed(e, s, s + W, walls, doors)) continue;
         if (dz.some((z) => hit(z, f))) continue;
         if (placed.some((p) => hit(p.f, f) || hit(p.fr, f) || hit(p.f, fr))) continue;
         if (!rectIn(poly, fr)) continue;
         const dist = doorC.length ? Math.min(...doorC.map((q) => Math.hypot(q[0] - c[0], q[1] - c[1]))) : 0;
         const score = it.kind === 'basin' ? -dist + 300 * corner(f) : it.kind === 'toilet' ? 0.5 * dist + 400 * corner(f) : dist + 800 * corner(f);
-        out.push({ p: { kind: it.kind, f, fr, c, w: it.w, d: it.d, n: e.n }, score });
+        out.push({ p: { kind: it.kind, f, fr, c, w: W, d: it.d, n: e.n }, score: score + (W !== it.w ? 1000 : 0) });   // 칸을 꽉 채운 욕조 자리 먼저
       }
     }
     return out.sort((a, b) => b.score - a.score).slice(0, BRANCH);
@@ -203,6 +206,24 @@ function wingShower(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c: P
   return { kind: 'shower', f, fr, c, w, d, n: wg.e.n };
 }
 
+const TUB_MIN = 1400, TUB_MAX = 1900, TUB_D = [750, 700];
+/** 욕조를 꽉 채울 벽 — 양 끝이 방 안쪽으로 꺾여(앞뒤가 벽으로 막힌 칸의 벽) 그 사이 길이가 욕조 길이(1,400 ~ 1,900)이면 그 길이, 아니면 null.
+ *  욕조는 길쭉하게 칸 길이에 맞춘다(사용자 2026-12-08 「욕조형태가 저게 아니야 원래 길쭉한걸로 배치하고 공간 길이에 맞게 배치해」) */
+function tubSpan(edges: Edge[], i: number, walls: HouseWall[], doors: { seg: [P2, P2] }[], d: number): number | null {
+  const e = edges[i], pv = edges[(i - 1 + edges.length) % edges.length], nx = edges[(i + 1) % edges.length];
+  if (pv.u[0] * e.n[0] + pv.u[1] * e.n[1] > -0.99 || nx.u[0] * e.n[0] + nx.u[1] * e.n[1] < 0.99) return null;
+  const span = e.L - 2 * WALL_HALF;
+  if (span < TUB_MIN || span > TUB_MAX || pv.L < d + WALL_HALF || nx.L < d + WALL_HALF) return null;
+  // 욕조 양 끝이 닿는 옆 벽도 벽(문 아님)
+  if (!backed(e, 0, e.L, walls, doors) || !backed(pv, pv.L - d - WALL_HALF, pv.L, walls, doors) || !backed(nx, 0, d + WALL_HALF, walls, doors)) return null;
+  return span;
+}
+/** 욕조 배수구 쪽 끝(기구 로컬 x 부호) — 수전이 걸릴 막힌 벽 쪽. 모델 배수구는 +x 끝이고, +x 끝만 트였으면(openP) 반대쪽으로 뒤집는다 */
+export function tubDrainEnd(openP: boolean, openM: boolean): 1 | -1 { return openP && !openM ? -1 : 1; }
+/** 욕조 수전 자리(mm, 기구 로컬 — 뒤 벽 z = -d/2, 앞 +z) — 배수구 쪽 끝 벽 가운데(욕조 폭 가운데), 물은 욕조 길이 쪽으로
+ *  (사용자 2026-12-08 「샤워수전은 부스가 붙은 벽 가운데에 정렬하고」 → 「욕조와 같이 배치될때는 욕조 배수구쪽 벽 중앙에 배치해」) */
+export function tubFaucetAt(w: number, d: number, end: 1 | -1): { x: number; z: number; dir: [number, number] } { void d; return { x: end * w / 2, z: 0, dir: [-end, 0] }; }
+
 type Mark = NonNullable<HouseInfo['bathMarks']>[number];
 // 변기 · 세면대 먼저 — 그림에서 또렷하다. 욕조 · 샤워 덩어리는 옆 기구와 붙어 크게 읽히기도 한다(문 호가 세면대와 붙어 샤워로 읽히던 것은 houseBathMarks 가 문 호를 빼서 고침)
 const MARK_ORDER: Record<BathKind, number> = { toilet: 0, basin: 1, tub: 2, shower: 3 };
@@ -211,6 +232,23 @@ function markedLayout(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c:
   const edges = edgesOf(poly), placed: Placed[] = [], dz = doorZones(edges, doors, TIERS[TIERS.length - 1].door);
   const clampS = (v: number) => Math.max(750, Math.min(SHOWER_MAX, v));
   for (const m of [...marks].sort((a, b) => MARK_ORDER[a.kind] - MARK_ORDER[b.kind])) {
+    // 욕조 — 그림 자리와 겹치는 칸 벽(앞뒤가 막힌 칸)이 있으면 그 벽을 따라 꽉 채운 길쭉한 욕조. 그림 덩어리 크기(네모로 읽히기도 한다)는 쓰지 않는다
+    if (m.kind === 'tub') {
+      const mv = Math.abs(m.n[0]) > 0.5, mh = mv ? m.d / 2 : m.w / 2, md = mv ? m.w / 2 : m.d / 2;
+      const mr: R = { x0: m.c[0] - mh, x1: m.c[0] + mh, z0: m.c[1] - md, z1: m.c[1] + md };
+      const ov = (f: R) => Math.max(0, Math.min(f.x1, mr.x1) - Math.max(f.x0, mr.x0)) * Math.max(0, Math.min(f.z1, mr.z1) - Math.max(f.z0, mr.z0));
+      let best: Placed | null = null, bestO = 0;
+      for (let i = 0; i < edges.length; i++) for (const d of TUB_D) {
+        const sp = tubSpan(edges, i, walls, doors, d);
+        if (!sp) continue;
+        const { f, fr, c } = footprint(edges[i], WALL_HALF, sp, d, 300);
+        if (!rectIn(poly, grow(f, WALL_HALF - 1)) || placed.some((p) => hit(p.f, f)) || dz.some((z) => hit(z, f))) continue;
+        const o = ov(f);
+        if (o > bestO) { best = { kind: 'tub', f, fr, c, w: sp, d, n: edges[i].n }; bestO = o; }
+        break;
+      }
+      if (best) { placed.push(best); continue; }
+    }
     // 기구 등 뒤 벽 중심선 · 벽을 따라 잰 기구 가운데
     const line: P2 = [m.c[0] - m.n[0] * (m.d / 2 + WALL_HALF), m.c[1] - m.n[1] * (m.d / 2 + WALL_HALF)];
     const vert = Math.abs(m.n[0]) > 0.5;
@@ -219,7 +257,7 @@ function markedLayout(poly: P2[], walls: HouseWall[], doors: { seg: [P2, P2]; c:
       .filter((x) => x.t >= 0 && x.t <= x.q.L)[0];
     if (!e) return null;
     const sizes: [number, number][] = m.kind === 'toilet' ? [...SIZE.toilet, TOILET_SLIM] : m.kind === 'basin' ? (m.w >= 1000 ? [DOUBLE_BASIN, ...SIZE.basin] : SIZE.basin)
-      : m.kind === 'tub' ? [[Math.max(1000, Math.min(1800, m.w)), Math.max(650, Math.min(1200, m.d))], ...SIZE.tub] : [[clampS(m.w), clampS(m.d)], ...SIZE.shower];   // 욕조는 그림 크기(짧은 욕조 1,000 ~ · 네모난 욕조 깊이 ~ 1,200)
+      : m.kind === 'tub' ? SIZE.tub : [[clampS(m.w), clampS(m.d)], ...SIZE.shower];   // 욕조는 표준 길쭉한 크기(그림 덩어리 크기로 지으면 네모 욕조가 됐다)
     let got: Placed | null = null;
     for (const [w, d] of sizes) {
       if (e.q.L < w + 2 * WALL_HALF) continue;
@@ -319,4 +357,21 @@ export function bathRoomLayout(h: HouseInfo, r: HouseRoom): BathFixture[] {
 /** 집 전체 욕실 기구 — 막히지 않은 욕실 방마다 */
 export function bathLayout(h: HouseInfo): BathFixture[] {
   return h.rooms.filter((r) => r.kind === 'bath' && !r.blocked).flatMap((r) => bathRoomLayout(h, r));
+}
+
+/** 샤워 부스 안 자리(mm, 기구 로컬 — 뒤 벽 z = -d/2, 앞 z = +d/2, +x = openP 쪽).
+ *  고정 유리 · 드나드는 자리 · 수전. 수전은 고정 유리가 붙은 벽에 — 유리 · 드나드는 자리를 마주 보지 않게(사용자 2026-12-08
+ *  「샤워수전은 샤워부스 맞은편에 배치되면 안돼」 「샤워부스가 열리는 문쪽 말고 안열리는 고정 쪽 벽에 배치되어야해」).
+ *  - 옆이 트임: 트인 옆에 세로 고정 유리(뒤 벽에서 600) — 유리가 붙은 뒤 벽 가운데에 수전, 물은 앞으로
+ *  - 양옆 막힘: 앞에 고정 유리(-x 쪽 600) + 나머지 드나드는 자리 — 유리가 붙은 -x 옆 벽 가운데에 수전, 물은 +x 로 */
+export function showerLayout(w: number, d: number, openP: boolean, openM: boolean): {
+  faucet: { x: number; z: number; dir: [number, number] }; glass: [P2, P2]; door: [P2, P2];
+} {
+  const G = Math.min(600, d);
+  if (openP || openM) {
+    const sx = openP ? 1 : -1, x = sx * w / 2;
+    return { faucet: { x: 0, z: -d / 2, dir: [0, 1] }, glass: [[x, -d / 2], [x, -d / 2 + G]], door: [[x, -d / 2 + G], [x, d / 2]] };
+  }
+  const g = Math.min(600, w);
+  return { faucet: { x: -w / 2, z: 0, dir: [1, 0] }, glass: [[-w / 2, d / 2], [-w / 2 + g, d / 2]], door: [[-w / 2 + g, d / 2], [w / 2, d / 2]] };
 }

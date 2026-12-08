@@ -19,13 +19,13 @@ export type Win = { c: number[]; u: number[]; v: number[]; n: number[]; rgb: num
  *  층: 0 = 해(튄 빛만) · 1 = 창 하늘빛 · 2 = 메인 조명 · 3 = 다운라이트 */
 export type LightIn = { sunDir: number[]; sunRgb: number[]; spots: Spot[]; wins: Win[]; rects?: Rect[]; gain?: number[][] };
 type Job = {
-  id: string; key: string; occ?: Float32Array; uv?: Float32Array; alb?: Float32Array; nShell: number; nWall?: number;
+  id: string; key: string; bulk: string; occ?: Float32Array; uv?: Float32Array; alb?: Float32Array; nShell: number; nWall?: number;
   mode: 'direct' | 'bounce'; samples: Float32Array; light: LightIn; rays: number;
   src?: Float32Array; W?: number; H?: number; avg?: number[]; tix?: Int32Array;
   /** 튄 빛에서 셀 층(안 켠 층은 건너뛴다) */
   act?: number[];
 };
-const ctx = self as unknown as { onmessage: (e: MessageEvent<Job>) => void; postMessage: (m: unknown, t?: Transferable[]) => void };
+const ctx = self as unknown as { onmessage: (e: MessageEvent<any>) => void; postMessage: (m: unknown, t?: Transferable[]) => void };
 
 let cache: { key: string; bvh: MeshBVH; pos: Float32Array; uv: Float32Array; alb: Float32Array } | null = null;
 const ray = new THREE.Ray(), o = new THREE.Vector3(), nrm = new THREE.Vector3(), t = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), q = new THREE.Vector3();
@@ -44,8 +44,32 @@ function blocked(bvh: MeshBVH, p: THREE.Vector3, dir: THREE.Vector3, far: number
   return !!bvh.raycastFirst(ray, THREE.DoubleSide, 0, far);
 }
 
-ctx.onmessage = e => {
-  const j = e.data, t0 = performance.now();
+// 큰 배열 묶음(가림 형상 · 아틀라스 UV · 반사율 · 튄 빛 씨앗)은 화면 스레드가 0 번 작업자에게만 넘기고, 작업자끼리 다음으로 이어 전달한다(spaceao.ts openWorkers).
+//   작업(표본 · 조명)과 묶음이 둘 다 오면 돈다. 다음으로 넘기는 것을 먼저 — 계산을 시작하면 이 스레드가 끝날 때까지 막힌다
+type Bulk = { bulk: string; occ?: Float32Array; uv?: Float32Array; alb?: Float32Array; src?: Float32Array };
+type Link = { link: 'next' | 'prev'; port: MessagePort };
+let next: MessagePort | null = null;
+const bulks = new Map<string, Bulk>(), jobs = new Map<string, Job>();
+function gotBulk(b: Bulk) {
+  next?.postMessage(b);
+  bulks.set(b.bulk, b); tryRun(b.bulk);
+}
+function tryRun(id: string) {
+  const j = jobs.get(id), b = bulks.get(id);
+  if (!j || !b) return;
+  jobs.delete(id); bulks.delete(id);
+  const { bulk: _b, ...big } = b; void _b;
+  run(Object.assign(j, big));
+}
+ctx.onmessage = (e: MessageEvent<Job | Link | { bulkData: Bulk }>) => {
+  const m = e.data as Job & Partial<Link> & { bulkData?: Bulk };
+  if (m.link === 'next') { next = m.port!; return; }
+  if (m.link === 'prev') { m.port!.onmessage = (ev: MessageEvent<Bulk>) => gotBulk(ev.data); return; }
+  if (m.bulkData) { gotBulk(m.bulkData); return; }
+  jobs.set(m.bulk, m); tryRun(m.bulk);
+};
+function run(j: Job) {
+  const t0 = performance.now();
   // 가림 형상(열쇠 = 형상 지문)이 같으면 BVH 를 다시 짓지 않는다 — 조명만 바뀐 굽기 · 성긴 판 → 고운 판. 아틀라스 UV(공간 면)는 판마다 다르니 늘 새로
   if (!cache || cache.key !== j.key) {
     const g = new THREE.BufferGeometry();

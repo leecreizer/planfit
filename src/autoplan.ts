@@ -423,6 +423,9 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
       // 방 밖으로 끌려 나가지 않게 — 상판 · 의자 자리까지 방 안으로 밀어 넣는다(예전엔 거실 · 벽 너머로 나가 아일랜드가 사라져 보였다)
       const [px, pz] = inRoom(cfg.pos.x, cfg.pos.z, cfg.pos.rot, len);
       let info: IslandInfo = { cx: px, cz: pz, rot: cfg.pos.rot, len, frame: islandFrame(px, pz, cfg.pos.rot, len) };
+      // ㄷ자(세 벽에 장 — 냉장고 · 키큰장 줄 포함)엔 아일랜드를 붙이지 않는다 — 붙이면 코너 옆에 코너장이 또 붙는 G자가 되는데 그런 유형은 없다
+      //   (사용자 2026-12-08 「부엌장 설치할때는 ㄷ자로 설계 해놓고 코너쪽에 또 장을 붙여놨지?」 「그런 유형은 없어」). ㅡ자 · ㄱ자 · 11자에 붙여 ㄱ자 · ㄷ자가 되는 건 그대로
+      const uShape = new Set(runs.map((r) => r.wall)).size >= 3;
       for (const run of runs) {
         const f0 = info.frame;
         if (Math.abs(dot(f0.dir, run.frame.n)) < 0.99) continue;
@@ -438,9 +441,20 @@ function planOne(d: Design, cat: KitchenCatalog, series: Series, v: Variant, use
           // 장 속으로 들어온 끝(장과 겹침)도 붙임 — 예전엔 장 앞면에서 150 넘게 들어오면 안 붙고 장과 겹친 채 남았다
           //   (사용자 2026-11-16 「아일랜드를 일반 밑장과 붙여서 연결할때는 코너장으로 바뀌고 붙어야해」)
           if (!away || u < 0 || u > BASE_D + 150 || Math.abs(tIn - t) > 700 || run.b - run.a < 600) continue;
-          if (noAttach) {
+          if (noAttach || uShape) {
             // 붙이지 않고 따로 둘 때 — 끝이 장 앞면에 걸치지 않게 붙임 범위 바로 밖(장 앞 160)으로 뺀다. 예전엔 그 자리에 그대로 둬 장과 150 까지 겹쳤다
-            const out = BASE_D + 160 - u + grow / 2;
+            let out = BASE_D + 160 - u + grow / 2;
+            if (uShape && !noAttach) {
+              // ㄷ자 — 160 틈은 붙지도 지나가지도 못한다. 마주 보는 팔(장 줄) 앞까지 사이에서 끝마다 통로(아일랜드 끝 통로 기준까지, 모자라면 양쪽 똑같이)
+              const depOf = (w: WallId) => ((d.tallOnly ?? []).includes(w) ? (d.fridgeKind === 'builtin' ? BASE_D + 20 : fridgeSpec(d).d + FRIDGE_GAP_BACK) : BASE_D);
+              const across = run.wall % 2 === 0 ? room.d : room.w;
+              const opp = runs.find((r) => r !== run && dot(r.frame.n, run.frame.n) < -0.99);
+              const far = across - (opp ? depOf(opp.wall) : 0), near0 = depOf(run.wall);
+              const us = [0, len].map((tt) => { const q = P(f0, tt, BASE_D / 2); return dot([q[0] - run.frame.o[0], q[1] - run.frame.o[1]], run.frame.n); });
+              const gap = Math.max(160, Math.min(clear.end, (far - near0 - len) / 2));
+              out = near0 + gap - Math.min(...us);
+              reasons.push(`ㄷ자 배치라 아일랜드를 장 줄에 붙이지 않고 따로 둠(끝 통로 ${Math.round(gap)}mm) — ㄷ자에 코너장을 더 붙인 유형은 없음`);
+            }
             const [qx, qz] = inRoom(info.cx + run.frame.n[0] * out, info.cz + run.frame.n[1] * out, info.rot, len);
             info = { cx: qx, cz: qz, rot: info.rot, len, frame: islandFrame(qx, qz, info.rot, len) };
             break;

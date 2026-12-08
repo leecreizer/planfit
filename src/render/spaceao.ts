@@ -881,14 +881,40 @@ async function collectOcc(room: THREE.Object3D, extra: THREE.Object3D[], skip: S
   return { pos, alb };
 }
 /** 표본을 작업자 수만큼 나눠 동시에. 가림 형상은 작업자가 열쇠로 기억해 2단계에선 다시 보내지 않는다(BVH 도 다시 짓지 않는다) */
-let lastShell = 0, sentKey = '';
-async function runJobs(key: string, geo: { occ: Float32Array; uv: Float32Array; alb: Float32Array; nShell: number } | null, smp: Float32Array, stride: number, extra: Record<string, unknown>, tix?: Int32Array, run = key) {
+let lastShell = 0, sentKey = '', bulkN = 0;
+/** 작업자를 연다 — 0 → 1 → … → 11 로 이어 전달하는 통로(MessageChannel)를 같이 단다. 큰 배열(가림 형상 50MB · 튄 빛 씨앗 89MB)은 화면 스레드가 0 번에만
+ *  복사 없이 넘기고, 작업자끼리 다음으로 넘긴다(복사는 작업자 스레드에서). 예전엔 화면 스레드가 12 개에 하나씩 복사해 보내 보낼 때마다 20 ~ 85ms,
+ *  굽기 단계마다 1.9초 화면이 멈췄다(2026-12-08 실측 — 사용자 「현재 PC사양이면 고품질에서 버벅이면 안되는거 아니야?」). 일부만 살아 있으면 다 닫고 새로 */
+function openWorkers() {
+  if (workers.length === WORKERS) return;
+  for (const w of workers) w.terminate();
+  workers.length = 0; sentKey = '';
   while (workers.length < WORKERS) workers.push(new Worker(new URL('./spaceao.worker.ts', import.meta.url), { type: 'module' }));
+  for (let k = 0; k + 1 < WORKERS; k++) {
+    const ch = new MessageChannel();
+    workers[k].postMessage({ link: 'next', port: ch.port1 }, [ch.port1]);
+    workers[k + 1].postMessage({ link: 'prev', port: ch.port2 }, [ch.port2]);
+  }
+}
+/** 넘길 사본 — 부른 쪽이 원본을 계속 쓰므로. 잘라 복사하며 화면에 차례를 넘긴다(89MB 한 번에 17ms) */
+async function copyOut<T extends Float32Array | Int32Array>(a: T): Promise<T> {
+  const b = new (a.constructor as new (n: number) => T)(a.length), C = 1 << 21;
+  for (let i = 0; i < a.length; i += C) { if (i && due()) await pause(); b.set(a.subarray(i, Math.min(a.length, i + C)), i); }
+  return b;
+}
+async function runJobs(key: string, geo: { occ: Float32Array; uv: Float32Array; alb: Float32Array; nShell: number } | null, smp: Float32Array, stride: number, extra: Record<string, unknown>, tix?: Int32Array, run = key) {
+  openWorkers();
   if (geo) lastShell = geo.nShell;
   const nS = smp.length / 6, per = Math.ceil(nS / WORKERS);
-  // 작업자마다 보내는 값을 복사한다(튄 빛 씨앗 = 텍셀 110만 × 6칸 26MB, 처음엔 가림 형상까지) — 12개에 한꺼번에 보내면 굽기마다 0.2초 넘게 두 번 화면이 멈췄다
-  //   (2026-11-26 실측). 하나 보내고 화면에 차례를 넘긴다. 그사이 굽기가 끊겨 작업자가 닫혔으면(abortJobs) 더 보내지 않는다
   const ws = workers.slice(), ps: Promise<{ out: Float32Array; ms: number[]; tris: number }>[] = [];
+  // 큰 배열 묶음 — 0 번에 넘기면 작업자끼리 이어 전달한다(openWorkers). 작업은 묶음 번호로 짝을 찾는다
+  const bulk = `${run}:${extra.mode}:${++bulkN}`;
+  const { src, ...rest } = extra as { src?: Float32Array } & Record<string, unknown>;
+  const big: Record<string, Float32Array> = geo ? (sentKey === key ? { uv: geo.uv } : { occ: geo.occ, uv: geo.uv, alb: geo.alb }) : {};
+  if (src) big.src = src;
+  const give: Record<string, Float32Array> = {};
+  for (const [k, a] of Object.entries(big)) { give[k] = await copyOut(a); if (workers[0] !== ws[0]) return { out: new Float32Array(0), ms: [0, 0], tris: 0 }; }
+  ws[0].postMessage({ bulkData: { bulk, ...give } }, Object.values(give).map((a) => a.buffer));
   for (let k = 0; k < ws.length; k++) {
     if (k && due()) { await pause(); if (workers[k] !== ws[k]) break; }
     const w = ws[k];
@@ -900,8 +926,7 @@ async function runJobs(key: string, geo: { occ: Float32Array; uv: Float32Array; 
     w.onerror = ev => { pending.delete(stop); sentKey = ''; bad(ev); };
     const s = smp.slice(k * per * 6, Math.min(nS, (k + 1) * per) * 6);
     const tx = tix?.slice(k * per, Math.min(nS, (k + 1) * per));
-    const send = geo ? (sentKey === key ? { uv: geo.uv } : { occ: geo.occ, uv: geo.uv, alb: geo.alb }) : {};
-    w.postMessage({ id, key, nShell: lastShell, ...send, ...extra, samples: s, tix: tx }, [s.buffer]);
+    w.postMessage({ id, key, bulk, nShell: lastShell, ...rest, samples: s, tix: tx }, [s.buffer]);
     }));
   }
   const parts = await Promise.all(ps);
