@@ -14,6 +14,7 @@ import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { temporalReproject } from 'three/addons/tsl/display/TemporalReprojectNode.js';
 import { recurrentDenoise } from 'three/addons/tsl/display/RecurrentDenoiseNode.js';
 import { sss } from './sss';
+import { warmParallel } from './warm';
 import { devlog } from '../devlog';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
@@ -428,9 +429,16 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera, mainLight?:
       // 장면 패스의 대상 · MRT 로(PassNode.compileAsync 와 같음) — three 는 셰이더를 지을 때(비동기) 렌더러의 지금 대상 · MRT 를 읽으므로 다 지을 때까지 그대로 둔다.
       //   시작 직후 되돌렸더니 MRT 없는 셰이더가 지어져 파이프라인 오류(「Color target has no corresponding fragment stage output」)가 났다(2026-12-03).
       //   cam — 집 전체가 들어오는 카메라(화면 카메라는 시야 밖 물체를 빼 그 물체는 나중에 그 자리에서 짓는다). 짓는 동안 장면은 그리지 않는다(scene.ts warm)
-      const rt0 = renderer.getRenderTarget(), mrt0 = renderer.getMRT();
+      //   톤매핑 · 출력 색 공간도 그릴 때와 같게 — RenderPipeline.render 는 장면 패스를 톤매핑 없이 · 작업 색 공간으로 그린다(톤매핑은 마지막 출력에서).
+      //   렌더러 값(톤매핑 켬)으로 지었더니 셰이더 열쇠가 달라 화면이 처음 그릴 때 큰 셰이더 16개를 다시 지어 2.6초 멈췄다(2026-12-08 실측)
+      const rt0 = renderer.getRenderTarget(), mrt0 = renderer.getMRT(), tm0 = renderer.toneMapping, cs0 = renderer.outputColorSpace;
       renderer.setRenderTarget(scenePassRef.renderTarget); renderer.setMRT(scenePassRef._mrt);
-      try { await renderer.compileAsync(scene, cam ?? camera); } finally { renderer.setRenderTarget(rt0); renderer.setMRT(mrt0); }
+      renderer.toneMapping = THREE.NoToneMapping; renderer.outputColorSpace = THREE.ColorManagement.workingColorSpace;
+      //   TRAA 는 장면 패스를 그리는 동안 움직임(velocity) 노드에 흔들기 전 투영 행렬을 넣는다(TRAANode.setViewOffset) — 그러면 셰이더에 행렬 하나가 붙는다.
+      //   안 넣고 지으면 다른 셰이더가 된다(같은 날 실측 — 위 톤매핑을 맞춘 뒤에도 16개를 다시 지었다)
+      const vel = velocity as unknown as { setProjectionMatrix(m: THREE.Matrix4 | null): void };
+      if (post.traa) vel.setProjectionMatrix(camera.projectionMatrix);
+      try { await warmParallel(renderer as never, scene, cam ?? camera); } finally { renderer.setRenderTarget(rt0); renderer.setMRT(mrt0); renderer.toneMapping = tm0; renderer.outputColorSpace = cs0; if (post.traa) vel.setProjectionMatrix(null); }
     },
     setPost(p) {
       const structural = (['ssgi', 'aoKind', 'denoise', 'traa', 'bloom', 'toneMapping', 'ssr', 'sss'] as const).some(k => k in p && p[k] !== post[k]);

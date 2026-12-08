@@ -17,6 +17,7 @@ import { slotMovable } from './reorder';
 import type { RoomObj } from './room3d';
 import { startEmbed, type EmbedKind, type EmbedHandle, type LightPayload } from './render/embed';
 import { createRaster, POST_DEFAULTS, type PostSettings, type Raster, type RasterRenderer } from './render/raster';
+import { warmParallel } from './render/warm';
 import { IrradianceNode, MeshBasicNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, type WebGPURenderer } from 'three/webgpu';
 import { abs, add, float, Fn, frameId, interleavedGradientNoise, ivec2, lights, materialLightMap, min, mix, normalize, normalView, normalWorld, pmremTexture, positionViewDirection, positionWorld, reference, reflector, reflectVector, renderGroup, screenCoordinate, smoothstep, step, texture, uniform, vec2, vec3, vogelDiskSample } from 'three/tsl';
 
@@ -1410,6 +1411,12 @@ export class Stage {
    *  짓는 동안은 그리지 않는다(그리기가 같은 재질을 한 프레임에 몰아 지으면 소용없다). 환경맵 큐브 여섯 면(기본 문맥) + 화면 패스(MRT) 두 벌 */
   private warmJob: Promise<void> | null = null;
   private warmed = false;
+  /** 미리 짓기가 끝나길 기다리는 쪽(라이트맵 굽기) — 셰이더는 GPU 프로세스가 CPU 로 짓는데, 굽기 작업자 12개가 같이 돌면 미리 짓기가 느려진다 */
+  private warmWaiters: (() => void)[] = [];
+  private warmWait(): Promise<void> {
+    if (this.warmed || this.raster.kind !== 'webgpu') return Promise.resolve();
+    return new Promise((ok) => this.warmWaiters.push(ok));
+  }
   private async warm() {
     const t0 = performance.now();
     const r = this.renderer as unknown as { getRenderTarget(): unknown; setRenderTarget(t: unknown, face?: number): void; compileAsync(s: THREE.Object3D, c: THREE.Camera): Promise<void> };
@@ -1417,13 +1424,29 @@ export class Stage {
     // 집 전체가 들어오는 카메라 하나로 — 셰이더 캐시 키는 카메라와 상관없고(시야 밖 물체를 빼는 데만 쓴다), 큐브 여섯 면을 따로 돌면
     //   물체마다 쉬어 가는 비용이 여섯 배라 고품질 · 창 조명 21개에서 45초 걸렸다(2026-12-03)
     const box = new THREE.Box3().setFromObject(this.scene), c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
-    const half = Math.max(sz.x, sz.z) / 2 + 1, cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.01, sz.y + 40);
-    cam.position.set(c.x, box.max.y + 20, c.z); cam.up.set(0, 0, -1); cam.lookAt(c.x, box.min.y, c.z); cam.updateMatrixWorld(true);
-    // 대상은 다 지을 때까지 그대로 — three 는 셰이더를 지을 때(비동기) 렌더러의 지금 대상을 읽는다(색 공간 · 출력 형식)
-    const rt0 = r.getRenderTarget();
-    try { r.setRenderTarget(this.envCube, 0); await r.compileAsync(this.scene, cam); } finally { r.setRenderTarget(rt0); }
-    await this.raster.warm?.(cam);
-    console.info(`[성능] 셰이더 미리 짓기 ${Math.round(performance.now() - t0)}ms`);
+    //   원근 카메라여야 한다 — three 는 카메라가 정사영이면 셰이더를 따로 짓는다(보는 방향 계산이 다르다). 예전엔 정사영으로 지어 두고 화면(원근)이
+    //   처음 그릴 때 큰 셰이더 27개를 다시 지어 3.4초 멈췄다(2026-12-08 실측). 집 위에서 시야 60° 로 집 전체가 들어오는 높이
+    const half = Math.max(sz.x, sz.z) / 2 + 1, h = half / Math.tan(THREE.MathUtils.degToRad(30)) + 1;
+    const cam = new THREE.PerspectiveCamera(60, 1, 0.05, h + sz.y + 40);
+    cam.position.set(c.x, box.max.y + h, c.z); cam.up.set(0, 0, -1); cam.lookAt(c.x, box.min.y, c.z); cam.updateMatrixWorld(true); cam.updateProjectionMatrix();
+    // 모든 층 — 화면에서만 숨긴 면(숨김 층: 카메라 쪽 벽 · 위에서 본 천장 · 지붕 그림자)도 환경맵 카메라는 그리고, 화면도 카메라를 돌리면 다시 그린다.
+    //   기본 층만 보면 이것들이 빠져 처음 그릴 때 따로 지었다(2026-12-08)
+    cam.layers.enableAll();
+    // 짓는 사이 늦게 들어온 물체(문 · 장 모델을 다 받기 전에 시작한다)가 있으면 한 번 더 — 이미 지은 건 캐시라 새 것만 짓는다. 최대 3번
+    const seen = () => { let n = 0; this.scene.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh || (o as THREE.Line).isLine) n++; }); return n; };
+    let reps = 0, tEnv = 0, tView = 0, rounds = 0;
+    for (; rounds < 3; rounds++) {
+      const n0 = seen(), ta = performance.now();
+      // 대상은 다 지을 때까지 그대로 — three 는 셰이더를 지을 때(비동기) 렌더러의 지금 대상을 읽는다(색 공간 · 출력 형식)
+      const rt0 = r.getRenderTarget();
+      // 대표 물체를 여러 줄로 동시에(render/warm.ts) — 예전엔 파이프라인을 하나씩 지어 38초(2026-12-08)
+      try { r.setRenderTarget(this.envCube, 0); reps += (await warmParallel(r, this.scene, cam)).reps; } finally { r.setRenderTarget(rt0); }
+      const tb = performance.now();
+      await this.raster.warm?.(cam);
+      tEnv += tb - ta; tView += performance.now() - tb;
+      if (seen() === n0) break;
+    }
+    console.info(`[성능] 셰이더 미리 짓기 ${Math.round(performance.now() - t0)}ms (환경맵 ${Math.round(tEnv)} · 화면 ${Math.round(tView)} · 대표 물체 ${reps} · ${rounds + 1}번)`);
   }
   private updateEnv() {
     if (this.mode !== 'raster' || !this.raster.ready || !this.design) return;
@@ -2121,6 +2144,9 @@ export class Stage {
   }
   private async bakeAO() {
     if (this.bakeHeld || this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
+    // 처음 열 때 — 셰이더 미리 짓기가 끝난 뒤에 굽는다(짓는 동안은 어차피 그리지 않는다)
+    await this.warmWait();
+    if (this.bakeHeld || this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
     try {
       // 성능 단계 — 저사양은 성긴 판(텍셀 80mm · 튄 빛 광선 10): 굽는 시간이 4코어 노트북에서 몇 배 준다
       // 나눠 굽기 — 아직 구운 적 없는 먼 공간이 있으면 주방 공간부터 공간 순위대로 단계마다 굽고 입힌다(spaceao stageLeft).
@@ -2756,7 +2782,7 @@ export class Stage {
     }
     // 처음 열 때 — 셰이더 · 파이프라인을 다 지을 때까지 그리지 않는다(warm)
     if (!this.warmed && this.mode === 'raster' && this.raster.kind === 'webgpu' && this.raster.ready && this.design) {
-      if (!this.warmJob) this.warmJob = this.warm().catch((e) => console.warn('[성능] 셰이더 미리 짓기 실패 — 그냥 그린다', e)).finally(() => { this.warmed = true; this.warmJob = null; this.invalidate(true); });
+      if (!this.warmJob) this.warmJob = this.warm().catch((e) => console.warn('[성능] 셰이더 미리 짓기 실패 — 그냥 그린다', e)).finally(() => { this.warmed = true; this.warmJob = null; this.invalidate(true); for (const ok of this.warmWaiters.splice(0)) ok(); });
       return;
     }
     const pt3 = performance.now();
