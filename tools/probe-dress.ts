@@ -1,9 +1,11 @@
 // 드레스룸 시스템장 줄 — 장 자리 안 · 장 단위 이어 붙임(기둥 공유) · 가로 늘이고 줄임 0.92 ~ 1.08 · 거울장 한 방 하나 · 줄끼리 안 겹침(ㄱ자 구석) · 벽 398 이상이면 적어도 한 줄.
 // 사용자 2026-12-04 「드레스룸은 붙박이장 말고 시스템장이 배치되어야해」
+// 사용자 2026-12-08 「기둥끼리 연결은 안돼 · 시스템장끼리는 공간 띄우지 말고 다 연결」 — 이음마다 세로재(기둥 · 옆판) 하나 · 코너장 팔 끝 옆 줄은 틈 없이 붙음
 // npx vite-node tools/probe-dress.ts
-import { dressLayout, SYS_DEPTH, CORNER_ARM, MIRRORED, ISL_CLEAR } from '../src/houseDress';
+import { dressLayout, SYS_DEPTH, CORNER_JOIN, MIRRORED, ISL_CLEAR, DEPTH, DOOR_FRONT } from '../src/houseDress';
 import type { WardSpot } from '../src/houseWardrobe';
 import type { P2 } from '../src/house';
+let closedNb = 0, doorNb = 0;
 let n = 0, bad = 0, runs = 0, two = 0, corners = 0, closed = 0, islands = 0, isl2 = 0, three = 0;
 const ok = (c: boolean, m: string) => { n++; if (!c) { bad++; if (bad < 12) console.log('  ✗', m); } };
 type R = { x0: number; z0: number; x1: number; z1: number };
@@ -38,20 +40,29 @@ for (const W of [1200, 1600, 2000, 2400, 2700, 3000, 3480, 4000, 4500])
       const sps = spotsOf(W, D, gap), lay = dressLayout(sps), rs = lay.runs, tag = `${W}×${D}${gap ? ' 문' : ''}`;
       runs += rs.length; corners += lay.corners.length; closed += lay.corners.filter((c) => c.k === 'corner_closed').length; if (rs.length > 1 || lay.corners.length) two++;
       ok(sps[0].w < 432 * 0.92 || rs.length > 0 || lay.corners.length > 0, `${tag} 가장 긴 벽 ${sps[0].w} 인데 시스템장 없음`);
-      const rects = [...rs.map((r) => rect(r.p0, r.x, r.n, r.w, SYS_DEPTH)), ...lay.corners.map((c) => rect(c.c, c.u, c.v, CORNER_ARM[c.k], CORNER_ARM[c.k]))];
+      const rects = [...rs.map((r) => rect(r.p0, r.x, r.n, r.w, SYS_DEPTH)), ...lay.corners.map((c) => rect(c.c, c.u, c.v, CORNER_JOIN[c.k], CORNER_JOIN[c.k]))];
       for (const c of lay.corners) {
         // 코너장: 방 안쪽 모서리(직사각형 방 네 모서리 중 하나) · 팔 두 방향이 직각 · 옆 줄은 팔 끝에 붙음(아니면 틈 400 미만) · 끝 기둥은 붙은 줄이 없을 때만
         ok([[0, 0], [W, 0], [0, D], [W, D]].some(([x, z]) => Math.hypot(c.c[0] - x, c.c[1] - z) < 1), `${tag} 코너장 모서리 아님 (${c.c})`);
         ok(Math.abs(c.u[0] * c.v[0] + c.u[1] * c.v[1]) < 1e-6, `${tag} 코너장 팔 직각 아님`);
         for (const [dir, other, show] of [[c.u, c.v, c.showU], [c.v, c.u, c.showV]] as const) {
-          // 팔 끝에 줄이 붙었나 — 붙었으면 끝 기둥 숨김. 안 붙었으면 그 벽 줄과의 틈이 장 한 칸(400) 안 됨(사용자 2026-12-07 「조금 띄워져도 괜찮다 장을 놓을 자리만큼 남기는 건 아니고」)
-          const tip: P2 = [c.c[0] + dir[0] * CORNER_ARM[c.k], c.c[1] + dir[1] * CORNER_ARM[c.k]];
+          // 팔 끝에 줄이 붙었나 — 붙었으면 끝 기둥 숨김. 그 벽에 줄이 있으면 반드시 붙어 있음(틈 없음)
+          const tip: P2 = [c.c[0] + dir[0] * CORNER_JOIN[c.k], c.c[1] + dir[1] * CORNER_JOIN[c.k]];
           const onLine = rs.filter((q) => q.n[0] * other[0] + q.n[1] * other[1] > 0.99 && Math.abs((tip[0] - q.p0[0]) * q.n[0] + (tip[1] - q.p0[1]) * q.n[1]) < 1);
           const ends = onLine.flatMap((q) => [q.p0, [q.p0[0] + q.x[0] * q.w, q.p0[1] + q.x[1] * q.w]] as P2[]);
           const adj = ends.some((e) => Math.hypot(e[0] - tip[0], e[1] - tip[1]) < 1);
           ok(show === !adj, `${tag} 코너장 끝 기둥 보임 ${show} · 옆 줄 붙음 ${adj}`);
           const gaps = ends.map((e) => (e[0] - tip[0]) * dir[0] + (e[1] - tip[1]) * dir[1]).filter((g) => g > 1 && g < 1200);
-          ok(adj || !gaps.length || Math.min(...gaps) < 432 * 0.92, `${tag} 코너장 옆 틈 ${Math.round(Math.min(...gaps))} — 장 한 칸 자리`);
+          ok(adj || !gaps.length, `${tag} 코너장 옆 줄이 ${Math.round(Math.min(...gaps))} 띄워져 있음`);
+          // 닫힌 코너장 옆판에 붙은 줄 끝 장은 그쪽 기둥을 숨긴다(옆판 + 기둥 나란히 금지)
+          if (adj && c.k === 'corner_closed') for (const q of onLine) {
+            const atStart = Math.hypot(q.p0[0] - tip[0], q.p0[1] - tip[1]) < 1, m = atStart ? q.mods[0] : q.mods[q.mods.length - 1];
+            if (Math.hypot(q.p0[0] + q.x[0] * q.w - tip[0], q.p0[1] + q.x[1] * q.w - tip[1]) < 1 || atStart) {
+              ok(atStart ? m.hideL : m.hideR, `${tag} 닫힌 코너장 옆판 옆에 기둥(${m.k})`);
+              // 닫힌 코너장 문짝 — 옆 장이 문 면(425)보다 앞으로 나오면 안 열림
+              ok(DEPTH[m.k] <= DOOR_FRONT.corner_closed! + 15, `${tag} 닫힌 코너장 문을 ${m.k}(깊이 ${DEPTH[m.k]})가 막음`); closedNb++;
+            }
+          }
           ok(c.k !== 'corner_closed' || !rs.some((q) => q.mods.some((m) => MIRRORED.includes(m.k))), `${tag} 닫힌 코너장(거울 문짝)인데 거울장 또 넣음`);
         }
       }
@@ -63,8 +74,15 @@ for (const W of [1200, 1600, 2000, 2400, 2700, 3000, 3480, 4000, 4500])
         for (const [j, m] of r.mods.entries()) {
           ok(m.s >= 0.92 - 1e-6 && m.s <= 1.08 + 1e-6, `${tag} ${m.k} 배율 ${m.s.toFixed(3)}`);
           const prev = r.mods[j - 1]; ok(!prev || Math.abs(prev.x + prev.w - m.x) < 1, `${tag} 줄 ${i} 장 ${j} 이음 틈`);
-          // 기둥 공유: 앞 장 오른 기둥을 숨기는 것은 두 장 다 기둥이 있을 때만, 마지막 장은 숨기지 않음
-          const nx = r.mods[j + 1]; ok(m.hideR === (!!nx && !MIRRORED.includes(m.k) && !MIRRORED.includes(nx.k)), `${tag} 줄 ${i} 장 ${j} 기둥 숨김 ${m.hideR}`);
+          // 이음마다 세로재 하나 — 기둥 · 기둥이면 앞 장 오른 기둥, 기둥 · 옆판(거울장 · 도어장)이면 기둥 쪽을 숨김
+          const nx = r.mods[j + 1];
+          if (nx) {
+            const pm = MIRRORED.includes(m.k), pn = MIRRORED.includes(nx.k);
+            ok(pm && pn ? !m.hideR && !nx.hideL : (m.hideR ? 1 : 0) + (nx.hideL ? 1 : 0) === 1 && (pm ? nx.hideL : m.hideR), `${tag} 줄 ${i} 장 ${j}·${j + 1} 이음 세로재 ${m.k}${m.hideR ? '(R숨김)' : ''} · ${nx.k}${nx.hideL ? '(L숨김)' : ''}`);
+          }
+          ok(!MIRRORED.includes(m.k) || (!m.hideL && !m.hideR), `${tag} 옆판 장 ${m.k} 에 기둥 숨김 표시`);
+          // 문 달린 장(거울장 · 도어장) 옆 장이 문 면보다 앞으로 나오면 안 열림
+          for (const nb of [r.mods[j - 1], r.mods[j + 1]]) if (nb && DOOR_FRONT[m.k] !== undefined) { doorNb++; ok(DEPTH[nb.k] <= DOOR_FRONT[m.k]! + 15, `${tag} ${m.k} 문을 옆 ${nb.k}(깊이 ${DEPTH[nb.k]})가 막음`); }
         }
         ok(r.mods.filter((m) => MIRRORED.includes(m.k)).length <= 1, `${tag} 거울 달린 장 둘 이상`);
       }
@@ -91,4 +109,4 @@ for (const W of [1200, 1600, 2000, 2400, 2700, 3000, 3480, 4000, 4500])
     }
 let cn2 = 0; for (const W of [2400, 3480, 4000]) for (const D of [2340, 2800]) if (dressLayout(spotsOf(W, D, 900)).corners.length >= 2 || dressLayout(spotsOf(W, D, 0)).corners.length >= 2) cn2++;
 const kinds = new Map<string, number>(); for (const W of [3480]) for (const r of dressLayout(spotsOf(W, 2340, 0)).runs) for (const m of r.mods) kinds.set(m.k, (kinds.get(m.k) ?? 0) + 1);
-console.log(`드레스룸 시스템장 ${n} · 어긋남 ${bad} · 줄 ${runs} · ㄱ자 ${two} · 코너장 ${corners}(닫힌 ${closed}) · ㄷ자 ${three} · 코너장 둘 이상 방 ${cn2} · 아일랜드 ${islands}(두 칸 ${isl2}) · 3480×2340 장 ${[...kinds].map(([k, c]) => k + '×' + c).join(' ')}`);
+console.log(`드레스룸 시스템장 ${n} · 어긋남 ${bad} · 줄 ${runs} · ㄱ자 ${two} · 문 옆 장 ${closedNb + doorNb} · 코너장 ${corners}(닫힌 ${closed}) · ㄷ자 ${three} · 코너장 둘 이상 방 ${cn2} · 아일랜드 ${islands}(두 칸 ${isl2}) · 3480×2340 장 ${[...kinds].map(([k, c]) => k + '×' + c).join(' ')}`);

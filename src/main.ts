@@ -3528,7 +3528,7 @@ document.querySelectorAll<HTMLElement>('[data-preset]').forEach((b) => b.addEven
   // 시간대 조명 세기는 메인 · 다운라이트 같이(나눠 둔 세기를 시간대가 한 값으로 맞춘다)
   // 밤 — 해가 지면 실내 조명이 유일한 빛인데 천장 조명이 「없음」이면 세기를 올려도 안 보여 화면이 깜깜했다. 그때만 메인 조명을 켠다
   const ceil = b.dataset.preset === 'night' && stage.roomCfg.ceiling === 'none' ? { ceiling: 'main' as const } : {};
-  stage.setRoomLight({ ...p.room, ...ceil, ...(p.room.lamp != null ? { lampMain: p.room.lamp } : {}) }); syncSliders();
+  stage.setRoomLight({ ...p.room, ...ceil, ...(p.room.lamp != null ? { lampMain: p.room.lamp } : {}) }); syncSliders(); syncLampRows();   // 밤에 켠 메인 조명이 패널 「천장 조명」 칸에도 보이게(예전엔 「없음」으로 남았다)
 }));
 // 후처리 — 실시간 화면에만. 바꾸는 즉시 반영하고 이 브라우저에 기억한다(붙박이장 플래너와 같은 항목 중 부엌에 해당하는 것)
 type PostCtl =
