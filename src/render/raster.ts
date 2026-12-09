@@ -107,8 +107,8 @@ export const POST_DEFAULTS: PostSettings = {
   camFov: 60, camRot: 1, camZoom: 1, camPan: 1, camDamping: true, camGrab: false,
   bakedAO: true,
   contact: true,
-  // 공간 그늘 유지 켬 · 공간감 0.45 · 화면 반사 0.2 · 바닥 반사 0.03 — 사용자 PC 설정 그대로(2026-11-11 「PC에서 셋팅한 기준으로 기본 셋팅」)
-  spaceAO: true, spaceLMStr: 1, spaceKeepAO: true, depthFx: 0.45, prodAO: true, prodAOStr: 0.6,
+  // 공간 그늘 유지 켬 · 공간감 0.5 · 화면 반사 0.2 · 바닥 반사 0.03 — 사용자 PC 설정 그대로(2026-11-11 「PC에서 셋팅한 기준으로 기본 셋팅」, 공간감 2026-12-09 0.45 → 0.5)
+  spaceAO: true, spaceLMStr: 1, spaceKeepAO: true, depthFx: 0.5, prodAO: true, prodAOStr: 0.6,
   // 화면 반사는 켬(사용자 설정 2026-11-03) — 접촉 그림자(SSS)는 끔
   ssr: true, ssrIntensity: 0.2, sss: false,
   // 바닥 거울 반사(사용자 지시 2026-11-06 「바닥에 거울처럼 반사」 · 「0.2로」 → 「0.1로, 아직도 강해」 → PC 설정 0.03) — 살짝 흐리게

@@ -65,7 +65,7 @@ export function solidColumns(h: HouseInfo): HouseInfo {
     // 둘레 네 변(가로 변 = z 고정, 세로 변 = x 고정)마다 그 위를 지나는 벽
     const edges = [{ hz: true, c: z0, lo: x0, hi: x1, out: -1 }, { hz: true, c: z1, lo: x0, hi: x1, out: 1 }, { hz: false, c: x0, lo: z0, hi: z1, out: -1 }, { hz: false, c: x1, lo: z0, hi: z1, out: 1 }];
     const grow = [0, 0, 0, 0];   // z0 · z1 · x0 · x1 쪽으로 키울 만큼
-    const along: { w: HouseWall; e: typeof edges[number] }[] = [];
+    const along: { w: HouseWall; e: typeof edges[number]; ov: number }[] = [];
     for (const w of walls) {
       const hz = Math.abs(w.a[1] - w.b[1]) < 1, vt = Math.abs(w.a[0] - w.b[0]) < 1;
       if (hz === vt) continue;
@@ -75,7 +75,7 @@ export function solidColumns(h: HouseInfo): HouseInfo {
         const ov = Math.min(b, e.hi) - Math.max(a, e.lo);
         if (ov < -1) continue;
         if (ov >= 50) grow[i] = Math.max(grow[i], w.t / 2);   // 변을 따라 겹치는 벽만 두께를 더한다(같은 줄로 모서리에 닿기만 한 벽은 잘라 내기만)
-        along.push({ w, e });
+        along.push({ w, e, ov });
       }
     }
     if (!along.length) return r;
@@ -115,7 +115,8 @@ export function solidColumns(h: HouseInfo): HouseInfo {
     }
     // 상자 둘레 벽 고리(개구부 벽이 남은 변 제외) — 가로 벽이 모서리까지 덮고 세로 벽은 그 사이
     const T = Math.min(RING, (bx1 - bx0) / 2, (bz1 - bz0) / 2), hT = T / 2;
-    const keep = (i: number) => !along.some((q) => q.e === edges[i] && h.openings.some((o) => o.wall === q.w.id));
+    // 변을 따라 겹치는 벽(ov ≥ 50)에 개구부가 있을 때만 둘레 벽을 안 세운다 — 모서리에 끝만 닿은 옆 벽의 문은 이 변과 무관
+    const keep = (i: number) => !along.some((q) => q.e === edges[i] && q.ov >= 50 && h.openings.some((o) => o.wall === q.w.id));
     const ring: HouseWall[] = [];
     if (keep(0)) ring.push({ id: r.id + '~z0', a: [bx0 + hT, bz0 + hT], b: [bx1 - hT, bz0 + hT], t: T, ea: hT, eb: hT });
     if (keep(1)) ring.push({ id: r.id + '~z1', a: [bx0 + hT, bz1 - hT], b: [bx1 - hT, bz1 - hT], t: T, ea: hT, eb: hT });

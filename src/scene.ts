@@ -161,7 +161,8 @@ const NO_JOINT = new URLSearchParams(location.search).has('nojoint');
 /** 시험용 — ?reflall 이면 반사에 장면 전체를 넣는다(반사 범위를 줄이기 전 모습 · 성능과 비교) */
 const REFL_ALL = new URLSearchParams(location.search).has('reflall');
 /** 해 기본 방위 — 창 바깥 쪽 자동 방위에서 돌린 각(도). 사용자 PC 설정(방위 175 · 그 방 자동 −17 → 192 = −168, 2026-11-11) */
-export const SUN_TURN = -168;
+// 2026-12-09 사용자 설정(창 바깥 자동 -108° 에서 방위 180°) 기준 — 돌림 -72°
+export const SUN_TURN = -72;
 /** 끈 실사 엔진을 놓기까지(ms) — 그 안에 다시 켜면 셰이더 준비 없이 바로 이어진다 */
 const RELEASE_MS = 60_000;
 
@@ -244,11 +245,12 @@ const isShown = (o: THREE.Object3D | null) => { for (; o; o = o.parent) if (!o.v
 const shown = (hits: THREE.Intersection[]) => hits.find((h) => isShown(h.object));
 
 export class Stage {
-  // 기본값 = 사용자 PC 에서 맞춘 값(사용자 2026-11-11 「현재 기준으로 PC에서 셋팅한 기준으로 기본 셋팅」 — 그 브라우저 설정 기록):
-  //   해 고도 17 · 세기 3 · 6500K, 방위는 창 바깥 쪽 자동에서 SUN_TURN 만큼 돌린 곳(부엌마다 창 방향이 달라 각도째 두지 않는다) ·
-  //   창 빛 1.8 · 환경광 1.2 · 노출 0.9 · 그림자 세기 0.8 · 부드러움 10. 실내 조명은 꺼 둔다(사용자: 천장 조명 빼)
-  sunCfg: Sun = { azimuth: 0, elevation: 17, intensity: 3, kelvin: 6500 };
-  roomCfg: RoomLight = { sky: 1.8, lamp: 0.3, kelvin: 5000, env: 1.2, exposure: 0.9, ceiling: 'none', lampColor: '#ffffff' };
+  // 기본값 = 사용자 PC 에서 맞춘 값(사용자 2026-12-09 「지금 셋팅된 후처리, 조명 셋팅된 값을 기본값으로」 — 그 브라우저 설정 기록, 2026-11-11 값 대체):
+  //   해 고도 13 · 세기 3 · 6500K, 방위는 창 바깥 쪽 자동에서 SUN_TURN 만큼 돌린 곳(집마다 창 방향이 달라 각도째 두지 않는다) ·
+  //   창 빛 1.8 · 창 조명 배율 1.4 · 환경광 1 · 노출 2.5 · 그림자 세기 0.8 · 부드러움 10.
+  //   천장 조명은 메인 켬 — 메인 0.45 · 다운라이트 0.3 · 둘 다 6000K · 흰빛
+  sunCfg: Sun = { azimuth: 0, elevation: 13, intensity: 3, kelvin: 6500 };
+  roomCfg: RoomLight = { sky: 1.8, lamp: 0.3, kelvin: 6000, env: 1, exposure: 2.5, ceiling: 'main', lampColor: '#ffffff', win: 1.4, lampMain: 0.45, kelvinDown: 6000 };
   shadowCfg: ShadowCfg = { strength: 0.8, soft: 10 };
   /** 사용자가 해를 직접 돌렸는지 — 아니면 방이 바뀔 때 창 바깥 쪽으로 자동 */
   private sunUser = false;

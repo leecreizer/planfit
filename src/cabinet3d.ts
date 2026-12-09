@@ -38,7 +38,9 @@ export function partMaterial(key: string, name = ''): THREE.MeshStandardMaterial
   if (m) return m;
   const gloss = /H\/?G|Gloss|유광|하이글로시|Shine|글로시/i.test(name);
   const glass = /유리|글라스|Glass/i.test(name);
-  const metal = /스텐|니켈|크롬|알루미늄|AL|찬넬|Chrome|실버|골드/i.test(name);
+  // 알루미늄 「AL」 은 대문자 낱말로만 — 대소문자 무시로 잡으면 Walnut · Natural · Crystal · Caligo 의 「al」 이 걸려
+  //   나무 · PMMA 도어가 금속(0.6)이 되어 빛을 받으면 색이 하얗게 날아가고 반사가 깜빡였다(사용자 2026-12-09 「하부장 EP 가 도어 컬러랑 달라」)
+  const metal = /스텐|니켈|크롬|알루미늄|찬넬|Chrome|실버|골드/i.test(name) || /\bAL\b/.test(name);
   if (key.startsWith('#')) m = new THREE.MeshStandardMaterial({ color: key, roughness: 0.7 });
   else m = new THREE.MeshStandardMaterial({ map: texture(texUrl(key)), roughness: gloss ? 0.18 : 0.62, metalness: metal ? 0.6 : 0 });
   if (glass) { m.transparent = true; m.opacity = 0.35; m.roughness = 0.05; }

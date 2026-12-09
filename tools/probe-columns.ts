@@ -32,6 +32,16 @@ ok(Math.abs(x0Of(b) - 865) < 0.5, `100mm 어긋남인데 기둥 면 ${x0Of(b)} (
 // 이어지는 짧은 조각은 남고, 끝 막힌 자투리는 버린다
 ok(a.walls.some((w) => w.id === 'B~b'), '다른 벽과 이어지는 짧은 조각이 빠져 틈이 남');
 ok(!a.walls.some((w) => w.id === 'R~b'), '끝 막힌 자투리가 기둥 밖에 남음');
+// 모서리에 끝만 닿은 옆 벽에 문이 있어도 그 변 둘레 벽은 세운다 — 예전엔 「개구부 벽이 남은 변」으로 잘못 세어 변 벽은 잘리고 고리도 없이
+//   라이트맵 없는 속 덩어리 면이 드러나 하얗게 떴다(사용자 2026-12-09 「벽이 하얗게 떠버리는 경우」, 나인원한남 u12)
+{
+  const h = house(1035);
+  h.walls.push({ id: 'D', a: [1500, 2000], b: [1500, 3200], t: 160 } as HouseInfo['walls'][number]);
+  (h.openings as unknown[]).push({ id: 'o1', wall: 'D', kind: 'door', t: 600, w: 900 });
+  const c = solidColumns(h);
+  for (const s of ['x0', 'x1', 'z0', 'z1']) ok(c.walls.some((w) => w.id === `col~${s}`), `옆 벽(D) 문 때문에 기둥 ${s} 변 둘레 벽이 빠짐`);
+  ok(c.walls.some((w) => w.id === 'D'), '문 달린 옆 벽 D 가 사라짐');
+}
 // 시험 집 — 모든 기둥 면이 이어 나가는 벽 면과 0 또는 50 초과로만 어긋난다
 const hs = JSON.parse(readFileSync('tools/fixtures/house-sample.json', 'utf-8')) as HouseInfo;
 const o = solidColumns(hs);
