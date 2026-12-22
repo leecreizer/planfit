@@ -58,16 +58,15 @@
         <button data-mt-temporal class="sub-toggle"><b>└ 움직일 때 시간축 노이즈 제거 (실험)</b><small>지난 프레임과 이어 정리 · 깜빡임 ↓ · 느려짐 · GPU 메모리 약 1.5GB</small></button>
         <button data-mode="bake"><b>② 라이트맵 굽기 · WebGPU</b><small>구운 뒤 가볍고 빠름 · 굽기에 시간 걸림</small></button>
         <button data-mode="surfel"><b>③ 서펠 GI · webgiya</b><small>실시간 간접광 · WebGPU</small></button>
-        <button data-mode="hq"><b>④ 실시간 고품질 · SSR</b><small>화면 반사 · 바로 반영 · 무거움</small></button>
-        <button data-mode="gpupt"><b>⑤ 경로 추적 · three-gpu-pathtracer</b><small>WebGPU · 절반 해상도 6샘플 + OIDN + FSR</small></button>
-        <button data-mode="sdfgi"><b>⑥ SDF GI · Fast-SDF-AO</b><small>거리장 AO · 간접광 · 라이트맵 없이 실시간 · WebGPU</small></button>
+        <button data-mode="gpupt"><b>④ 경로 추적 · three-gpu-pathtracer</b><small>WebGPU · 절반 해상도 6샘플 + OIDN + FSR</small></button>
+        <button data-mode="sdfgi"><b>⑤ SDF GI · Fast-SDF-AO</b><small>거리장 AO · 간접광 · 라이트맵 없이 실시간 · WebGPU</small></button>
       </div>
       <div id="perf-pop" class="mode-pop" hidden>
         <div class="sun-title">성능 <small>PC 사양에 맞춰 화질 조절</small></div>
         <button data-perf="auto"><b>자동 (권장)</b><small id="perf-auto-sub">기본 설정(고품질)으로 시작하고, 돌릴 때 버벅이면 한 단계 낮춤</small></button>
-        <button data-perf="high"><b>고품질</b><small>선명도 1.5배 · 간접광(SSGI) 높음 · 블룸 · 촘촘한 라이트맵</small></button>
-        <button data-perf="mid"><b>보통</b><small>선명도 1.25배 · 간접광 보통 · 그림자 2048</small></button>
-        <button data-perf="low"><b>저사양 (노트북)</b><small>선명도 1배 · 간접광 대신 AO 만 · 블룸 끔 · 라이트맵 성기게</small></button>
+        <button data-perf="high"><b>고품질</b><small>선명도 1.5배 · 화면 그늘(AO) 높음 · 상판 반사 · 촘촘한 라이트맵</small></button>
+        <button data-perf="mid"><b>보통</b><small>선명도 1.25배 · 화면 그늘(AO) 보통 · 상판 반사 끔 · 그림자 2048</small></button>
+        <button data-perf="low"><b>저사양 (노트북)</b><small>선명도 1배 · 구운 그늘만 · 상판 반사 끔 · 라이트맵 성기게</small></button>
         <p class="note" id="perf-note"></p>
       </div>
       <div id="perf-toast" hidden></div>

@@ -9,6 +9,7 @@
 //     이 라이트맵이 대신한다(scene.ts shellLightmap). 해·조명 직접광과 그 그림자는 실시간 그대로
 // 방·장·가구·해·조명이 바뀌면 다시 굽는다(0.6초 모아서, 화면은 멈추지 않는다). 실사(경로 추적)는 빛을 직접 계산하므로 뺀다
 import * as THREE from 'three';
+import { firstHit } from './rayfast';
 // @ts-expect-error — 타입 선언이 없는 three 부속(상자 묶어 넣기)
 import { potpack } from 'three/addons/libs/potpack.module.js';
 import type { LightIn } from './spaceao.worker';
@@ -35,6 +36,12 @@ const sliceCh = new MessageChannel(), sliceWait: (() => void)[] = [];
 sliceCh.port1.onmessage = () => { sliceAt = runAt = performance.now(); sliceWait.shift()?.(); };
 const pause = () => new Promise<void>((r) => { stretch(); sliceWait.push(r); sliceCh.port2.postMessage(0); });
 const due = () => performance.now() - sliceAt > 6;
+/** 옛 형상 놓기를 끊어서 — 집 첫 굽기는 받는 면 959개가 색인 형상(합친 물체)이라 제 사본으로 바꾸는데, 옛 것을 한 번에 놓으면(GPU 버퍼 해제 · 그리기 묶음 정리)
+ *  1.2초 화면이 멈췄다(2026-12-08 실측 — 바꾸기 1ms · 놓기 1202ms). 메시에서 이미 뗐으니 급하지 않다 — 6ms 씩 끊어 놓는다 */
+function freeLater(gs: THREE.BufferGeometry[]) {
+  if (!gs.length) return;
+  void (async () => { for (const g of gs) { if (due()) await new Promise<void>((r) => { sliceWait.push(r); sliceCh.port2.postMessage(0); }); g.dispose(); } })();
+}
 
 /** 빛 층 — 0 해(튄 빛만: 직접광은 실시간이 그린다) · 1 창 하늘빛 · 2 메인 조명 · 3 다운라이트.
  *  층마다 기준 세기(슬라이더와 무관)로 따로 구워 두고, 화면에 낼 땐 지금 세기 · 색(gain — 층마다 rgb 배율)을 곱해 더한다. 빛은 더해지므로 한 장으로 구운 것과 같다.
@@ -208,7 +215,7 @@ function albedoOf(m: THREE.Mesh): [number, number, number] {
 /** 굽기 — room 의 공간 면에, room · extra(장)의 보이는 불투명 메시를 가림으로. 끝나면 apply(공간 메시, 라이트맵)를 부르고 걸린 시간을 돌려준다 */
 export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[], light: LightIn, inside: THREE.Box3 | THREE.Box3[],
   apply: (meshes: THREE.Mesh[], tex: THREE.DataTexture, avg?: SpaceAvg, fade?: boolean) => void, clear: (meshes: THREE.Mesh[]) => void,
-  qual: { cell: number; bounce: number } = { cell: CELL_MIN, bounce: BOUNCE_RAYS }, kitchen: THREE.Mesh[] = [], opts: { stage?: number } = {}): Promise<string | null> {
+  qual: { cell: number; bounce: number } = { cell: CELL_MIN, bounce: BOUNCE_RAYS }, kitchen: THREE.Mesh[] = [], opts: { stage?: number; prewarm?: (meshes: THREE.Mesh[], geos: THREE.BufferGeometry[]) => Promise<void> } = {}): Promise<string | null> {
   const my = ++seq, t0 = performance.now(), stage = opts.stage ?? 0;
   runAt = t0; runTag = '조각 나누기';
   if (stage === 0) { stageKeep = new Map(); stageLeft = 0; }
@@ -259,7 +266,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   /** 그 메시가 속한 장(배치 항목 묶음) — 없으면 메시 자신 */
   const itemOf = (m: THREE.Object3D) => { for (let p: THREE.Object3D | null = m; p; p = p.parent) if (p.userData.item) return p; return m; };
   if (kBoxes.length) {
-    const pr = new THREE.Vector3(), rc = new THREE.Raycaster(), o = new THREE.Vector3(), dir = new THREE.Vector3();
+    const pr = new THREE.Vector3(), rc = new THREE.Raycaster(), o = new THREE.Vector3(), dir = new THREE.Vector3(), hitOf = firstHit(kMeshes, kBoxes);   // 삼각형을 다 훑지 않고(render/rayfast.ts)
     for (const c of list) {
       if (c.mesh < shellR.length) continue;
       if (due()) { await pause(); if (gone()) return null; }
@@ -273,7 +280,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       for (const [a, b2] of [[0.5, 0.5], [0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]]) {
         o.set(0, 0, 0).setComponent(c.ax, c.plane + c.sg * 0.002); o.setComponent(c.u, c.u0 + (c.u1 - c.u0) * a); o.setComponent(c.v, c.v0 + (c.v1 - c.v0) * b2);
         rc.set(o, dir);
-        const h = rc.intersectObjects(kMeshes, false)[0];
+        const h = hitOf(rc)!;
         // 합친 물체(문선 + 문틀을 한 물체로 — houseScene mergeInto)가 제 몸을 맞은 것은 같은 부품일 때만 「같은 장」 — 물체로만 보면 문틀 안쪽 면에서 쏜 광선이
         //   맞은편 문틀(같은 물체)에 맞아 장 속 면으로 빠지고 방 평균 한 값으로 칠해졌다(2026-11-25 합치기 전후 비교 — 문틀 안쪽이 회색)
         const same = (): boolean => {
@@ -710,6 +717,9 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   const byName = new Map<string, number>();
   for (let i = 0; i < texOf.length; i++) { if ((i & 65535) === 0 && due()) await pause(); const nm = nameOf[chartOf[texOf[i]]] || '(이름 없음)'; byName.set(nm, (byName.get(nm) ?? 0) + 1); }
   const kinds = [...byName].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ${v}`).join(' · ');
+  // 바꿔 끼울 재질 · 형상의 셰이더를 먼저 짓는다(render/prep.ts) — 입히고 나서 그리기가 지으면 1단계 직후 2.8초 멈췄다(2026-12-08).
+  //   형상은 끝에서 제 사본(geos)으로 바꾸거나 같은 속성의 옛 사본에 값만 옮긴다 — 어느 쪽이든 속성 이름은 geos 와 같다
+  if (opts.prewarm) await opts.prewarm(R, geos);   // 그사이 다른 굽기가 시작됐으면 바로 아래에서 버린다
   // ── 여기부터 끝까지는 끊지 않는다 — 끊어 도는 사이 다른 굽기가 시작됐으면 버리고, 아니면 다시 쓸 값 · 면 평균 · 라이트맵을 한 번에 바꾼다
   stretch(); runAt = performance.now(); runTag = '입히기';
   if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
@@ -735,11 +745,13 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   // 장 형상은 캐시(여러 장이 같이 쓴다)라 놓지 않는다 — 이 메시만 uv1 이 있는 제 사본으로 바꾼다
   //   앞서 구운 제 사본(색인 없음 · 혼자 씀 · uv1 있음)이 그대로면 형상은 두고 uv1 값만 옮긴다 — 다시 구울 때마다 받는 면 수백 개의 형상을 새것으로 바꾸면
   //   옛 형상을 놓는 데 0.14초, 바꾼 다음 장에서 그리기 준비를 전부 다시 하느라 0.2 ~ 0.3초 화면이 멈췄다(2026-11-26 실측)
+  const toFree: THREE.BufferGeometry[] = [];
   R.forEach((m, i) => {
     const old = m.geometry, nu = geos[i].getAttribute('uv1') as THREE.BufferAttribute, ou = old.getAttribute('uv1') as THREE.BufferAttribute | undefined;
     if (old === srcGeo[i] && !old.index && !isShared(old) && ou && ou.array.length === nu.array.length) { (ou.array as Float32Array).set(nu.array as Float32Array); ou.needsUpdate = true; geos[i].dispose(); }
-    else { m.geometry = geos[i]; if (!isShared(old)) old.dispose(); }
+    else { m.geometry = geos[i]; if (!isShared(old)) toFree.push(old); }
   });
+  freeLater(toFree);
   cur.tex = tex; cur.meshes = R; cur.lay = lay; onClear = clear;
   tex.needsUpdate = true;                    // 텍스처 값은 위에서 채웠다(그때 층 배율 g0)
   if (gains !== g0) compose();               // 끊어 섞는 사이 배율이 바뀌었다

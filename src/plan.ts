@@ -5,6 +5,7 @@
 // 벽 위 위치 t = 그 벽 시작점에서 진행 방향으로 잰 거리.
 
 import type { HouseInfo } from './house';
+import { doorlessEntries } from './houseEntry';
 import { layoutLamps, tierOf } from './lampLayout';
 
 export type WallId = 0 | 1 | 2 | 3;
@@ -549,6 +550,8 @@ export function normalizeDesign(raw: object): Design {
   if (d.openWall === undefined) d.openWall = 3;
   d.wing ??= { a: 0, b: 0 };
   houseSurfDefaults(d);
+  // 문 없는 「현관」(거실 옆 띠 등)은 현관이 아니다 — 저장된 집에도(houseEntry, 사용자 2026-12-09)
+  if (d.house) d.house = doorlessEntries(d.house).house;
   d.openings = (d.openings ?? []).filter((o) => o.kind !== 'door');
   for (const o of d.openings) if (o.wall === d.openWall && !isHouseBump(o, d)) { o.wall = ((o.wall + 1) % 4) as WallId; clampOpening(o, d); }
   for (const o of d.openings) if (!wallLine(d, o.wall) && !isHouseBump(o, d)) clampOpening(o, d);

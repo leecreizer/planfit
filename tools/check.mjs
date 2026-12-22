@@ -1,6 +1,7 @@
 // 회귀 점검 한 번에 — npm run check (타입 검사 뒤 이 파일). 고칠 때마다 돌려 배치 규칙이 깨지지 않았는지 본다.
 // 점검마다 요약 줄을 읽어 기준값과 비교한다(0 이 아닌 기준은 알려진 원본 · 설계 사정 — 아래 설명). 늘어나면 불합격, 종료 코드 1
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { cpus } from 'node:os';
 
 /** 원본 계산 오류가 알려진 장 — 유로 포켓 폴딩장의 하위 「폴딩 1D밑장」이 키친바흐 도어 변수(@KBDR.MDC)를 참조(원본 자료, 교체 메뉴에만 있음) */
 const KNOWN_ERR = /\bfoldTall\b/;
@@ -69,6 +70,11 @@ const CHECKS = [
   ['probe-wardcorner.ts', '붙박이장 ㄱ자 코너장 — 지을 수 있는 폭 · 모서리 자리 · 안 겹침 · 메뉴 끄기', (o) => { const m = /코너장 방 (\d+) · 코너장 (\d+) · 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && +m[2] > 0 && m[4] === '0', m ? `${m[1]}방 중 코너장 ${m[2]} · 어긋남 ${m[4]}` : '결과 없음']; }],
   ['probe-perf.ts', '처음 성능 단계 — 어느 기기에서나 기본 설정(고품질)으로 시작', (o) => { const m = /처음 성능 단계 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && +m[1] > 0 && m[2] === '0', m ? `${m[1]}경우 중 어긋남 ${m[2]}` : '결과 없음']; }],
   ['probe-showerfaucet.ts', '샤워 수전 — 고정 유리가 붙은 벽에 · 유리 · 드나드는 자리 맞은편 아님 · 트인 옆 아님', (o) => { const m = /샤워 수전 자리 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `${m[1]}개 중 어긋남 ${m[2]}` : '결과 없음']; }],
+  ['probe-guard.ts', '그리기 보호 — 준비 안 된 그리기 단위를 버려도 쓰는 버퍼 유지 · 그리다 예외가 나면 렌더러 상태 되돌림', (o) => { const m = /그리기 보호 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `${m[1]}개 중 어긋남 ${m[2]}` : '결과 없음']; }],
+  ['probe-rayfast.ts', '빠른 광선 — three 기본 광선과 같은 메시 · 같은 거리 · 형상 안 바꿈', (o) => { const m = /빠른 광선 확인 (\d+) · 맞음 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && +m[2] > 100 && m[3] === '0', m ? `${m[1]}번 중 맞음 ${m[2]} · 어긋남 ${m[3]}` : '결과 없음']; }],
+  ['probe-ceiling.ts', '천장 조명 — 꺼진 쪽 조명의 세기 · 색을 움직이면 그 조명을 켬', (o) => { const m = /천장 조명 켜기 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `${m[1]}경우 중 어긋남 ${m[2]}` : '결과 없음']; }],
+  ['probe-entry.ts', '문 없는 현관 — 둘레에 문 · 미닫이 · 트임이 없는 「현관」은 이름 없는 칸으로(창만 있어도) · 진짜 현관 · 막힌 칸은 그대로', (o) => { const m = /문 없는 현관 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `${m[1]}개 중 어긋남 ${m[2]}` : '결과 없음']; }],
+  ['probe-sun.ts', '해 방향 — 거실 창 바깥 쪽 · 넓은 창 쪽 · 방 사이 창 · 문 빼기 · 거실 없으면 부엌 창으로', (o) => { const m = /해 방향 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `${m[1]}개 중 어긋남 ${m[2]}` : '결과 없음']; }],
   ['probe-columns.ts', '벽 기둥 — 이어지는 벽과 50mm 이하 단차는 평평하게 · 이어지는 짧은 벽 조각 남김 · 끝 막힌 자투리 버림', (o) => { const m = /벽 기둥 정리 확인 (\d+) · 어긋남 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `${m[1]}개 중 어긋남 ${m[2]}` : '결과 없음']; }],
   ['probe-house.ts', '집 정보 — 합성 시험 집 형식 · 방 이름 맞춤', (o) => { const m = /집 정보 방 (\d+) · 문제 (\d+)/.exec(o); return [!!m && m[2] === '0', m ? `방 ${m[1]} · 문제 ${m[2]}` : '결과 없음']; }],
   ['probe-bump.ts', '돌출 · 트임 — 장 · 상판 · 벽 마감 겹침 · 트임 자리 · 설계 정리 뒤 남음', (o) => { const m = /돌출 배치 (\d+) · 겹침 (\d+) · 사라짐 (\d+) · 트임 자리 장 (\d+) · 장끼리 (\d+)/.exec(o); return [!!m && +m[1] > 0 && m[2] === '0' && m[3] === '0' && m[4] === '0' && m[5] === '0', m ? `${m[1]}안 중 겹침 ${m[2]} · 사라짐 ${m[3]} · 트임 ${m[4]} · 장끼리 ${m[5]}` : '결과 없음']; }],
@@ -76,15 +82,26 @@ const CHECKS = [
   ['probe-islsink.ts', '아일랜드 싱크 — 벽에 남음 · 겹침 · 식세 떨어짐', (o) => { const m = /안 (\d+) · 없음 (\d+) · 벽싱크 (\d+) · 겹침 (\d+) · 식세떨어짐 (\d+) · 점어긋남 (\d+) · 끈섬남음 (\d+)/.exec(o); return [!!m && +m[1] > 0 && [2, 3, 4, 5, 6, 7].every((i) => m[i] === '0'), m ? `${m[1]}안 중 없음 ${m[2]} · 벽 ${m[3]} · 겹침 ${m[4]} · 식세 떨어짐 ${m[5]} · 점 ${m[6]} · 끈 섬 ${m[7]}` : '결과 없음']; }],
 ];
 
-let fail = 0;
-for (const [file, what, judge] of CHECKS) {
-  const t0 = Date.now();
-  const r = spawnSync('npx', ['vite-node', `tools/${file}`], { encoding: 'utf8', shell: true, maxBuffer: 64 << 20 });
-  const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
-  const [ok, note] = r.status === 0 ? judge(out) : [false, `실행 실패(종료 ${r.status})`];
+// 검사끼리는 서로 기대지 않는다 — 여러 개를 동시에 돌리고(코어의 1/4, 2 ~ 6개) 결과는 적힌 순서대로 낸다. 하나씩 돌리면 4분 넘게 걸렸다(2026-12-22)
+const run = (file) => new Promise((ok) => {
+  const t0 = Date.now(), p = spawn('npx', ['vite-node', `tools/${file}`], { shell: true });
+  let out = '';
+  p.stdout.setEncoding('utf8').on('data', (x) => { out += x; }); p.stderr.setEncoding('utf8').on('data', (x) => { out += x; });
+  p.on('error', (e) => ok({ status: -1, out: String(e), ms: Date.now() - t0 })); p.on('close', (status) => ok({ status, out, ms: Date.now() - t0 }));
+});
+const only = process.argv.slice(2);   // 이름 일부를 주면 그 검사만 — node tools/check.mjs sun entry
+const list = only.length ? CHECKS.filter(([f]) => only.some((x) => f.includes(x))) : CHECKS;
+const jobs = list.map(() => { let done; const p = new Promise((r) => { done = r; }); return { p, done }; });
+let next = 0, fail = 0;
+const lane = async () => { while (next < list.length) { const i = next++; jobs[i].done(await run(list[i][0])); } };
+for (let i = Math.max(2, Math.min(6, Math.floor(cpus().length / 4))); i > 0; i--) lane();
+for (const [i, [file, what, judge]] of list.entries()) {
+  const { status, out, ms } = await jobs[i].p;
+  const [ok, note] = status === 0 ? judge(out) : [false, `실행 실패(종료 ${status})`];
   if (!ok) fail++;
-  console.log(`${ok ? '✓' : '✗'} ${what} — ${note} · ${((Date.now() - t0) / 1000).toFixed(0)}초  (tools/${file})`);
+  console.log(`${ok ? '✓' : '✗'} ${what} — ${note} · ${(ms / 1000).toFixed(0)}초  (tools/${file})`);
   if (!ok) console.log(out.split('\n').filter(Boolean).slice(-8).map((l) => `    ${l}`).join('\n'));
 }
+if (!list.length) { console.log('맞는 검사가 없습니다'); fail = 1; }
 console.log(fail ? `불합격 ${fail}건` : '모두 합격');
 process.exit(fail ? 1 : 0);

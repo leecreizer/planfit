@@ -1,4 +1,4 @@
-// ⑥ SDF GI — Fast-SDF-AO(https://github.com/wrong-nebula/Fast-SDF-AO, MIT) WebGPU 백엔드로 그리는 실시간 모드.
+// ⑤ SDF GI — Fast-SDF-AO(https://github.com/wrong-nebula/Fast-SDF-AO, MIT) WebGPU 백엔드로 그리는 실시간 모드.
 // 지금 장면(공간 · 장 · 가구)의 불투명 메시를 한 덩어리로 넘기고, 거리장(SDF)을 브라우저 GPU 에서 굽는다. 그 뒤로는 라이트맵 · 탐침 없이
 // SDF 를 따라가며 AO · 여러 번 튄 간접광 · 부드러운 해 그림자 · 반사를 매 프레임 계산한다(사용자 2026-11-23 「실시간 렌더 모드로 해당 모드를 추가해서
 // 퀄리티와 저사양 퍼포먼스 테스트해」).
@@ -125,7 +125,7 @@ export async function showSdfGi(host: HTMLElement, roots: (THREE.Object3D | null
   g.setQuality(quality);
   gpu = g; canvas = cv;
   Object.assign(stat, { tris: idx.length / 3, dims: sdfDims, bakeMs, quality, last: 0 }); stat.frames.length = 0;
-  onStatus?.(`⑥ SDF GI · Fast-SDF-AO — 삼각형 ${(idx.length / 3).toLocaleString()} · 거리장 ${sdfDims.join('×')}(${Math.round(vox * 1000)}mm) · GPU 굽기 ${Math.round(bakeMs)}ms · 준비 ${Math.round(stat.prepMs)}ms`);
+  onStatus?.(`⑤ SDF GI · Fast-SDF-AO — 삼각형 ${(idx.length / 3).toLocaleString()} · 거리장 ${sdfDims.join('×')}(${Math.round(vox * 1000)}mm) · GPU 굽기 ${Math.round(bakeMs)}ms · 준비 ${Math.round(stat.prepMs)}ms`);
   // ---- 그리기 — 매 프레임 장면 카메라를 따라
   const frame = () => {
     if (my !== seq || !gpu) return;

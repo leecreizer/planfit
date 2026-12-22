@@ -12,14 +12,14 @@ let bad = 0;
 for (const [gpu, ok, want] of cases) { const got = firstQuality(gpu, ok); if (got !== want) { bad++; console.log(`  ${gpu || '(이름 없음)'} · 가속 ${ok} → ${got} (기대 ${want})`); } }
 // 자동 단계가 끄는 효과(tierCaps) — 노트북 실측 2026-12-03: 「저사양」인데 간접광 · 노이즈 제거 · 빛 번짐 · 화면 반사가 켜진 채 남아 있었다.
 //   단계 값이 꺼짐(false · 0)인 무거운 효과만 끄고, 켜는 쪽은 건드리지 않는다(사용자가 켠 값은 고품질에서 그대로).
-const LOW = { ssgi: false, denoise: false, bloom: false, ssr: false, floorRefl: 0, counterRefl: 0, traa: true };
-const MID = { ssgi: true, denoise: true, bloom: true, ssr: false, floorRefl: 0.03, counterRefl: 0 };
-const HIGH = { ssgi: true, denoise: true, bloom: true, ssr: true, floorRefl: 0.03, counterRefl: 1 };
-const LAPTOP = { ssgi: true, denoise: true, bloom: true, ssr: true, floorRefl: 0, counterRefl: 0, traa: true };
+const LOW = { aoOn: false, counterRefl: 0, traa: true };
+const MID = { aoOn: true, counterRefl: 0 };
+const HIGH = { aoOn: true, counterRefl: 1 };
+const LAPTOP = { aoOn: true, counterRefl: 1, traa: true };
 const capCases: [string, Record<string, unknown>, Record<string, unknown>, string[], Record<string, unknown>][] = [
-  ['노트북 저사양 — 네 효과 끔', LOW, LAPTOP, [], { ssgi: false, denoise: false, bloom: false, ssr: false }],
-  ['저사양 · 화면 반사 제외(실시간 고품질 모드)', LOW, LAPTOP, ['ssr'], { ssgi: false, denoise: false, bloom: false }],
-  ['보통 — 화면 반사 · 상판 반사만', MID, HIGH, [], { ssr: false, counterRefl: 0 }],
+  ['노트북 저사양 — 두 효과 끔', LOW, LAPTOP, [], { aoOn: false, counterRefl: 0 }],
+  ['저사양 · 사용자가 직접 켠 화면 AO 는 그대로', LOW, LAPTOP, ['aoOn'], { counterRefl: 0 }],
+  ['보통 — 상판 반사만', MID, HIGH, [], { counterRefl: 0 }],
   ['고품질 — 끌 것 없음', HIGH, LAPTOP, [], {}],
   ['이미 꺼짐 — 바꿀 것 없음', LOW, LOW, [], {}],
   ['켜는 쪽은 안 건드림', MID, LOW, [], {}],

@@ -9,6 +9,7 @@ import { mergeMarks, pixelsOfUrl, readBathsImage, readKitchenImage, readKitchenP
 import { playBuild3d, previewBuild3d, type BuildStage } from './buildAnim';
 import { disposeTree } from './dispose';
 import { guessHouseImage } from './houseGuess';
+import { doorlessEntries } from './houseEntry';
 import { fixBathsPx } from './houseBathFix';
 import { bathMarksPx, BATH_MARKS_V } from './houseBathMarks';
 import { standardDoors } from './houseDoors';
@@ -41,6 +42,7 @@ import {
 import { buildRoom, liveOpening } from './room3d';
 import { CEILING_LIGHTS, LIGHT_ANGLE_MAX, LIGHT_RANGE_MAX, OUTDOOR, QUALITY_TIERS, Stage, WINDOW_MODES, type CeilingLight, type WindowMode, type Quality, type RenderMode, type RoomLight, type Sun, type ViewKind, type ViewLook } from './scene';
 import { POST_DEFAULTS, type PostSettings } from './render/raster';
+import { ceilingWith } from './ceiling';
 import * as THREE from 'three';
 import { applyPrompt } from './prompt';
 import { byPriority, FILL_MAX, FILL_MIN, nudge, planWidths, rowGroup, slotGroup, slotLayout, slotMovable, widenThinFills } from './reorder';
@@ -215,7 +217,7 @@ startPerfLog(stage as unknown as Parameters<typeof startPerfLog>[0]);   // 성�
       for (let i = 0; i < px.length; i += 4) { const l = (px[i] + px[i + 1] + px[i + 2]) / 3; s += l; if (l < 25) dark++; }
       return [Math.round(s / n), Math.round((dark / n) * 100)];
     };
-    for (const k of ['shellLightmapNow', 'bakeAO', 'updateEnv', 'applyFloorReflection']) {
+    for (const k of ['shellLightmapNow', 'bakeAO', 'updateEnv']) {
       const f = st[k]; if (typeof f !== 'function') continue;
       st[k] = function (this: unknown, ...a: unknown[]) { tag(k === 'shellLightmapNow' ? `라이트맵 ${a[1] ? '입힘' : '뗌'} ${(a[3] as string | undefined) ?? ''}` : k); return f.apply(this, a); };
     }
@@ -3444,6 +3446,12 @@ syncWinMode();
 $<HTMLInputElement>('#win-help').addEventListener('change', (e) => stage.showWindowLights((e.target as HTMLInputElement).checked));
 $<HTMLInputElement>('#lamp-help').addEventListener('change', (e) => stage.showLampHelp((e.target as HTMLInputElement).checked));
 const ceilSel = $<HTMLSelectElement>('#ceil-sel');
+/** 메인(main) · 다운라이트 전용 칸을 바꿀 때 — 꺼진 쪽이면 천장 조명 구성에 켜서 바로 보이게(사용자 2026-12-09 「다운 라이트 강도가 반영이 안되는데?」) */
+const lampSet = (main: boolean, p: Partial<RoomLight>) => {
+  const c = ceilingWith(stage.roomCfg.ceiling, main);
+  stage.setRoomLight(c === stage.roomCfg.ceiling ? p : { ...p, ceiling: c });
+  if (ceilSel.value !== c) syncLampRows();
+};
 CEILING_LIGHTS.forEach(([v, t]) => ceilSel.append(new Option(t, v)));
 const syncLampRows = () => { ceilSel.value = stage.roomCfg.ceiling; document.querySelectorAll<HTMLElement>('#sun-panel .lamp-row').forEach((x) => (x.hidden = stage.roomCfg.ceiling === 'none')); };
 ceilSel.addEventListener('change', () => {
@@ -3458,7 +3466,7 @@ for (const [chipsSel, inSel, key] of [['#lamp-colors', '#lamp-col', 'lampColor']
   const colIn = $<HTMLInputElement>(inSel), chips = $(chipsSel);
   const cur = () => (key === 'lampColor' ? stage.roomCfg.lampColor : stage.roomCfg.lampColorDown ?? stage.roomCfg.lampColor) ?? '#ffffff';
   const mark = (c: string) => chips.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLButtonElement).dataset.c === c));
-  const set = (c: string) => { stage.setRoomLight({ [key]: c }); colIn.value = c; mark(c); };
+  const set = (c: string) => { lampSet(key === 'lampColor', { [key]: c }); colIn.value = c; mark(c); };
   for (const [c, name] of LAMP_COLORS) {
     const b = document.createElement('button'); b.type = 'button'; b.dataset.c = c; b.title = name; b.style.background = c;
     b.addEventListener('click', () => set(c)); chips.append(b);
@@ -3481,12 +3489,12 @@ const sliders: Slider[] = [
   { id: '#win-angle', get: () => stage.roomCfg.winAngle ?? LIGHT_ANGLE_MAX, set: (v) => stage.setRoomLight({ winAngle: v }) },
   { id: '#sh-str', get: () => stage.shadowCfg.strength, set: (v) => stage.setShadow({ strength: v }) },
   { id: '#sh-soft', get: () => stage.shadowCfg.soft, set: (v) => stage.setShadow({ soft: v }) },
-  { id: '#lamp-main', get: () => stage.roomCfg.lampMain ?? stage.roomCfg.lamp, set: (v) => stage.setRoomLight({ lampMain: v }) },
-  { id: '#main-range', get: () => stage.roomCfg.mainRange ?? LIGHT_RANGE_MAX, set: (v) => stage.setRoomLight({ mainRange: v }) },
-  { id: '#main-angle', get: () => stage.roomCfg.mainAngle ?? LIGHT_ANGLE_MAX, set: (v) => stage.setRoomLight({ mainAngle: v }) },
-  { id: '#lamp', get: () => stage.roomCfg.lamp, set: (v) => stage.setRoomLight({ lamp: v }) },
+  { id: '#lamp-main', get: () => stage.roomCfg.lampMain ?? stage.roomCfg.lamp, set: (v) => lampSet(true, { lampMain: v }) },
+  { id: '#main-range', get: () => stage.roomCfg.mainRange ?? LIGHT_RANGE_MAX, set: (v) => lampSet(true, { mainRange: v }) },
+  { id: '#main-angle', get: () => stage.roomCfg.mainAngle ?? LIGHT_ANGLE_MAX, set: (v) => lampSet(true, { mainAngle: v }) },
+  { id: '#lamp', get: () => stage.roomCfg.lamp, set: (v) => lampSet(false, { lamp: v }) },
   { id: '#kelvin', get: () => stage.roomCfg.kelvin, set: (v) => stage.setRoomLight({ kelvin: v }) },
-  { id: '#kelvin-down', get: () => stage.roomCfg.kelvinDown ?? stage.roomCfg.kelvin, set: (v) => stage.setRoomLight({ kelvinDown: v }) },
+  { id: '#kelvin-down', get: () => stage.roomCfg.kelvinDown ?? stage.roomCfg.kelvin, set: (v) => lampSet(false, { kelvinDown: v }) },
   { id: '#envi', get: () => stage.roomCfg.env, set: (v) => stage.setRoomLight({ env: v }) },
   { id: '#expo', get: () => stage.roomCfg.exposure, set: (v) => stage.setRoomLight({ exposure: v }) },
 ];
@@ -3537,25 +3545,16 @@ type PostCtl =
   | { kind: 'select'; key: keyof PostSettings; label: string; options: [string, string][] }
   | { kind: 'grp'; label: string; note?: string };
 const POST_CTLS: PostCtl[] = [
-  { kind: 'grp', label: '간접광 · AO', note: '화면 공간(SSGI)' },
-  { kind: 'check', key: 'ssgi', label: '켜기' },
-  { kind: 'select', key: 'aoKind', label: '방식', options: [['both', '간접광 SSGI + AO GTAO (기본)'], ['ssgi', 'SSGI — 간접광 + AO (모서리 그늘이 넓게 짐)'], ['gtao', 'GTAO — AO 만 (노이즈 적음)']] },
-  { kind: 'range', key: 'aoRadius', label: 'GTAO 반경', min: 0.05, max: 2, step: 0.05 },
-  { kind: 'select', key: 'quality', label: '품질', options: [['low', '낮음 (빠름)'], ['mid', '보통'], ['high', '높음 (느림)']] },
-  { kind: 'select', key: 'giRes', label: '해상도', options: [['half', '절반 (빠름)'], ['full', '전체 (느림)']] },
-  { kind: 'range', key: 'gi', label: '간접광', min: 0, max: 20, step: 0.5 },
-  { kind: 'range', key: 'ao', label: 'AO', min: 0, max: 3, step: 0.05 },
-  { kind: 'range', key: 'radius', label: '반경', min: 0.2, max: 5, step: 0.1 },
-  { kind: 'range', key: 'thickness', label: '두께', min: 0.05, max: 3, step: 0.05 },
-  { kind: 'select', key: 'giSpace', label: '샘플링', options: [['world', '월드 (고르게 퍼짐)'], ['screen', '화면 (가까운 곳 자세히 · 모서리 번짐)']] },
-  { kind: 'range', key: 'giOcc', label: '모서리 누르기', min: 0, max: 1, step: 0.05 },
-  { kind: 'check', key: 'denoise', label: '노이즈 제거 (자글거림)' },
+  { kind: 'grp', label: '화면 AO', note: 'GTAO — 모서리 · 물체가 닿는 곳의 그늘' },
+  { kind: 'check', key: 'aoOn', label: '켜기' },
+  { kind: 'range', key: 'ao', label: '세기', min: 0, max: 1, step: 0.05 },
+  { kind: 'range', key: 'aoRadius', label: '반경', min: 0.05, max: 2, step: 0.05 },
   { kind: 'grp', label: '라이트맵 · 그늘', note: '미리 구운 빛과 그늘 — 창 · 트인 곳으로 드는 하늘빛 · 한 번 튄 빛' },
   { kind: 'check', key: 'spaceAO', label: '공간 라이트맵 (창 하늘빛 · 한 번 튄 빛)' },
   { kind: 'range', key: 'spaceLMStr', label: '공간 세기', min: 0, max: 2, step: 0.05 },
   { kind: 'check', key: 'spaceKeepAO', label: '공간 라이트맵 위에도 화면 AO' },
   { kind: 'range', key: 'depthFx', label: '공간감 (창에서 멀수록 어둡게)', min: 0, max: 1, step: 0.05 },
-  { kind: 'grp', label: '안티앨리어싱', note: 'TRAA — 끄면 간접광 노이즈가 남는다' },
+  { kind: 'grp', label: '안티앨리어싱', note: 'TRAA — 끄면 선이 계단 · 점선으로 보인다' },
   { kind: 'check', key: 'traa', label: '켜기' },
   { kind: 'grp', label: '톤 · 색' },
   { kind: 'select', key: 'toneMapping', label: '톤매핑', options: [['agx', 'AgX (실사와 같음)'], ['neutral', 'Neutral'], ['aces', 'ACES']] },
@@ -3563,19 +3562,8 @@ const POST_CTLS: PostCtl[] = [
   { kind: 'range', key: 'contrast', label: '대비', min: 0.5, max: 1.5, step: 0.01 },
   { kind: 'range', key: 'saturation', label: '채도', min: 0, max: 2, step: 0.01 },
   { kind: 'range', key: 'vignette', label: '비네팅', min: 0, max: 1, step: 0.01 },
-  { kind: 'grp', label: '화면 반사', note: 'SSR — 실사 메뉴 「④ 실시간 고품질」이 함께 켠다(무겁다)' },
-  { kind: 'check', key: 'ssr', label: '화면 반사 (SSR)' },
-  { kind: 'range', key: 'ssrIntensity', label: '반사 세기', min: 0, max: 2, step: 0.05 },
-  { kind: 'grp', label: '바닥 반사', note: '바닥에 방이 거울처럼 비친다 — 비스듬히 볼수록 진하게. 0 이면 끔(방을 한 번 더 그려 무겁다)' },
-  { kind: 'range', key: 'floorRefl', label: '세기', min: 0, max: 3, step: 0.05 },
-  { kind: 'range', key: 'floorBlur', label: '흐림', min: 0, max: 1, step: 0.05 },
   { kind: 'grp', label: '상판 반사', note: '상판 윗면에 방이 비친다 — 종류마다 다르게(마블이 가장 또렷 · 콘크리트 · 스테인리스는 흐림). 이 값은 배율, 0 이면 끔' },
   { kind: 'range', key: 'counterRefl', label: '배율', min: 0, max: 3, step: 0.05 },
-  { kind: 'grp', label: '블룸', note: '밝은 곳 빛 번짐' },
-  { kind: 'check', key: 'bloom', label: '켜기' },
-  { kind: 'range', key: 'bloomStrength', label: '세기', min: 0, max: 2, step: 0.05 },
-  { kind: 'range', key: 'bloomThreshold', label: '문턱', min: 0, max: 3, step: 0.05 },
-  { kind: 'range', key: 'bloomRadius', label: '반경', min: 0, max: 1, step: 0.05 },
 ];
 function renderPost() {
   const r = stage.raster, post = r.post as Record<string, unknown>;
@@ -3724,10 +3712,10 @@ $('#pz-space').addEventListener('click', () => {
 renderPop.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => b.addEventListener('click', async () => {
   const mode = b.dataset.mode as RenderMode;
   renderPop.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
-  $('#samples').hidden = mode === 'raster' || mode === 'hq'; $('#samples').textContent = '';
+  $('#samples').hidden = mode === 'raster'; $('#samples').textContent = '';
   renderPop.hidden = true;
   if (mode !== 'raster') { pick(null); stage.highlight(null); }
-  if (mode !== 'raster' && mode !== 'hq') setMep3d([]);   // 실사로 가면 설비 보기 끔(④ 고품질은 실시간)
+  if (mode !== 'raster') setMep3d([]);   // 실사로 가면 설비 보기 끔
   await stage.setMode(mode);
 }));
 // ① 경로 추적 — 움직이는 동안 시간축 노이즈 제거(MuTracer 0.4 dev, 실험). 켜고 끄기만 하고 메뉴는 닫지 않는다(사용자 2026-11-27 「최신기능 반영해」)
@@ -3743,15 +3731,11 @@ mtTemporalBtn.addEventListener('click', async () => {
 stage.onStatus = (t) => { $('#samples').textContent = t; };
 stage.onFail = (t) => { say(`${t} — 실시간 화면으로 돌아갑니다`); setTimeout(() => say(null), 9000); };
 // 실사 메뉴 표시 — 지금 실제 방식으로(사용자 지시 2026-11-06 「렌더링모드 표시가 기본모드가 아닌데 계속 기본모드로 표시」).
-// 메뉴는 누를 때만 바뀌어서, 저장된 후처리 · 후처리 메뉴 · 성능 단계로 SSR · SSS 가 켜져 있어도 「실시간 (기본)」으로 보였다.
-// 실시간에서 SSR · SSS 가 켜져 있으면 ④ 고품질로 본다
-const shownMode = (): RenderMode => (stage.mode !== 'raster' ? stage.mode : stage.raster.post.ssr ? 'hq' : 'raster');
 const syncRenderMenu = () => {
-  const m = shownMode();
+  const m = stage.mode;
   renderPop.querySelectorAll<HTMLElement>('[data-mode]').forEach((x) => x.classList.toggle('on', x.dataset.mode === m));
   // 실사 단추는 메뉴가 펼쳐졌을 때만 검게(사용자 2026-11-11 「메뉴가 커져야 활성화고 메뉴가 안보이면 비활성화」) — 지금 방식은 메뉴 안 표시로 본다.
-  // 예전엔 기본 실시간이 아니면(SSR 이 켜져 ④ 고품질로 보이면) 메뉴를 닫아도 계속 검었다
-  $('#samples').hidden = m === 'raster' || m === 'hq';
+  $('#samples').hidden = m === 'raster';
 };
 stage.onModeChange = syncRenderMenu;
 syncRenderMenu();
@@ -3774,12 +3758,12 @@ const renderPerf = () => {
 const applyPerf = (q: Quality, post: boolean) => { if (post) userPost.clear(); stage.setQuality(q, post); renderPerf(); syncWinMode(); if (post && !postPanel.hidden) renderPost(); };
 /** 후처리 메뉴에서 사용자가 직접 바꾼 값 — 자동 단계가 다시 끄지 않는다(단계를 새로 고르면 비운다) */
 const userPost = new Set<string>();
-/** 자동 단계 맞추기 — 단계가 끄는 무거운 효과(간접광 · 노이즈 제거 · 빛 번짐 · 화면 반사 · 바닥 · 상판 반사)가 켜져 있으면 끈다.
+/** 자동 단계 맞추기 — 단계가 끄는 무거운 효과(화면 AO · 상판 반사)가 켜져 있으면 끈다.
  *  노트북 실측 2026-12-03: 자동으로 「저사양」까지 내려갔는데 그 넷이 켜진 채 남아 GPU 가 한 장 41 ~ 49ms(perf.ts tierCaps).
  *  다시 켜진 경로는 못 찾아 시작할 때와 돌리는 중 둘 다 맞추고, 맞춘 때는 개발 기록(perf-fix)에 남긴다 */
-function capTier(why: string, skip: readonly string[]) {
+function capTier(why: string) {
   if (perfPick() !== 'auto') return;
-  const c = tierCaps(QUALITY_TIERS[stage.quality].post as Record<string, unknown>, stage.raster.post as unknown as Record<string, unknown>, [...userPost, ...skip]);
+  const c = tierCaps(QUALITY_TIERS[stage.quality].post as Record<string, unknown>, stage.raster.post as unknown as Record<string, unknown>, [...userPost]);
   if (!Object.keys(c).length) return;
   console.info('[성능] 단계에 맞게 효과 끔', why, stage.quality, c);
   devlog('perf-fix', { why, quality: stage.quality, fixed: c, acts: recentActs() });
@@ -3804,7 +3788,7 @@ async function detectQuality(): Promise<Quality> {
   const PERF_V = 3, old = p === 'auto' && perfCfg.v !== PERF_V ? perfCfg.auto : undefined;
   if (p === 'auto' && perfCfg.v !== PERF_V) { delete perfCfg.auto; perfCfg.v = PERF_V; savePerf(); }
   if (p !== 'auto') applyPerf(p, false);
-  else if (perfCfg.auto) { applyPerf(perfCfg.auto, false); capTier('start', []); }
+  else if (perfCfg.auto) { applyPerf(perfCfg.auto, false); capTier('start'); }
   // 처음 — 고른 단계가 고품질(기본값)이 아니면 후처리 값까지 그 단계로
   else void detectQuality().then((q) => { perfCfg.auto = q; savePerf(); applyPerf(q, q !== 'high' || (!!old && old !== q)); });
 }
@@ -3819,8 +3803,7 @@ $('#t-perf').addEventListener('click', () => { renderPerf(); togglePop(perfPop);
 const perfToast = $('#perf-toast');
 let toastTimer = 0;
 setInterval(() => {
-  // 실시간 고품질(④)은 화면 반사를 켜는 모드라 돌리는 중에는 화면 반사를 보지 않는다
-  if (perfPick() === 'auto' && stage.mode === 'raster' && !document.hidden) capTier('run', ['ssr']);
+  if (perfPick() === 'auto' && stage.mode === 'raster' && !document.hidden) capTier('run');
   if (perfPick() !== 'auto' || stage.mode !== 'raster' || document.hidden || stage.quality === 'low') return;
   const s = stage.frameStats();
   // 낮추는 때 — 한 장 45ms(22프레임)를 넘거나, 해상도를 최저(가로세로 0.5 배)까지 낮췄는데도 평균 21ms(48프레임 아래)면. 60프레임 목표: 해상도 먼저, 그다음 효과
@@ -4219,9 +4202,13 @@ async function importHouse(h: HouseInfo, img?: string, pre?: string[], fresh = f
   }
   // 문 폭 표준 — 도면 읽기는 벽이 끊긴 틈만 재서 문이 좁다(방문 900 · 욕실문 800 · 현관문 1,000 으로 넓히기만, houseDoors)
   if (fromPlan) { const sd = standardDoors(h); if (sd.n) { h = sd.house; readNotes.push(`좁게 읽힌 문 ${sd.n}개를 표준 폭(방 900 · 욕실 800 · 현관 1,000mm)으로 넓혔습니다`); } }
+  // 문 없는 「현관」 — 현관으로 보지 않는다(바닥 타일 · 분전반 · 중문 기준에서 뺌, houseEntry)
+  //   알림은 readNotes 에 넣지 않는다 — readNotes 가 있으면 kitchenOf 가 그림에서 읽은 집(fromImage)으로 본다
+  const de = doorlessEntries(h); h = de.house;
   const r = kitchenOf(h, fresh ? defaultDesign() : JSON.parse(JSON.stringify(d)) as Design, { fromImage: readNotes.length > 0 });
   if ('error' in r) { say(r.error); setTimeout(() => say(null), 4000); return { notes: readNotes, error: r.error, house: h }; }   // house — 그림으로 방 종류까지 가린 집(주방 고르기 편집에 띄운다)
   r.notes.unshift(...readNotes);
+  if (de.n) r.notes.push(`문이 없는 「현관」 ${de.n}칸은 현관으로 보지 않았습니다(바닥 마루)`);
   // 보조주방 — 주방 말고 주방 종류인 공간마다 그 안에 그려진 부엌 기호를 읽어 둔다(그림 모양대로 장을 놓게). 그리기는 rebuildKitchen(addSubKitchens)
   if (r.design.house) {
     // 주방 종류인 방은 그대로 보조주방, 다용도실 · 이름 없는 칸은 그림에 상판 + 싱크 · 쿡탑이 있을 때만(isSubKitchenMarks) — 사용자 2026-12-02 「다용도실에 부엌장이 있으면 거기도 주방으로」

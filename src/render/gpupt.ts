@@ -1,4 +1,4 @@
-// ⑤ 경로 추적 · three-gpu-pathtracer(WebGPU) — 실시간과 같은 WebGPU 렌더러로 같은 캔버스에 그린다(사용자 지시 2026-11-03).
+// ④ 경로 추적 · three-gpu-pathtracer(WebGPU) — 실시간과 같은 WebGPU 렌더러로 같은 캔버스에 그린다(사용자 지시 2026-11-03).
 // 설정은 공식 예제 denoise.html 그대로 — 절반 해상도로 6 샘플 추적 → OIDN 노이즈 제거 → FSR 로 화면 크기까지 키움(선명도 1) · ACES 톤매핑.
 // 패키지는 vendor/ 사본(three-gpu-pathtracer 0.0.27 · @pmndrs/upscaler 0.3.0) — node_modules 를 다른 프로젝트와 같이 쓰므로 거기에 깔면
 // 그쪽(0.0.24 를 쓴다)까지 바뀐다. three · three-mesh-bvh 0.9.16 · oidn-webgpu 0.6.0 은 그 node_modules 것을 그대로 쓴다

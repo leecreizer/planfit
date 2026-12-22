@@ -29,6 +29,17 @@ export function warmReps(scene: THREE.Object3D): THREE.Object3D[] {
 /** 대표 물체들을 lanes 줄로 나눠 동시에 짓고(줄마다는 하나씩), 끝나면 장면 전체를 한 번 — 렌더러의 지금 대상 · MRT 는 부른 쪽이 다 끝날 때까지 그대로 둔다 */
 /** 동시에 지을 줄 수 — 셰이더는 GPU 프로세스가 CPU 로 짓는다. 이 PC(24 스레드)에서 8줄 13.7초 · 16줄 18.9초(2026-12-08), 코어가 적은 노트북은 그만큼 적게 */
 export const WARM_LANES = Math.max(2, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 3)));
+/** 겹쳐 그리는 깊이 — three 는 그리기 안에서 또 그릴 때의 깊이(_callDepth)까지 자리(RenderContext) 열쇠에 넣고, 그 자리 번호가 셰이더 열쇠에 들어간다.
+ *  화면은 후처리 출력(0) → (시간 안정화 TRAA 가 켜져 있으면 그 패스 1) → 장면 패스 → 바닥 · 상판 반사 순으로 겹쳐 그린다. compileAsync 는 늘 깊이 0 으로 지어서 화면 · 반사용으로 지은 것이
+ *  하나도 안 쓰이고 첫 그리기가 58개를 다시 지었다(2026-12-22 실측). 짓는 동안(장면을 그리지 않는다) 깊이를 안 준 자리 찾기만 이 깊이로 바꾼다 */
+export const passDepth = (traa: boolean) => (traa ? 2 : 1);
+export async function atDepth<T>(renderer: unknown, depth: number, f: () => Promise<T>): Promise<T> {
+  const rcs = (renderer as { _renderContexts?: { get(rt?: unknown, mrt?: unknown, d?: number): unknown } })._renderContexts;
+  if (!rcs || typeof rcs.get !== 'function') return f();
+  const get = rcs.get;
+  rcs.get = function (rt, mrt, d) { return get.call(this, rt, mrt, d === undefined && mrt !== undefined ? depth : d); };
+  try { return await f(); } finally { rcs.get = get; }
+}
 export async function warmParallel(r: Compiler, scene: THREE.Scene, cam: THREE.Camera, lanes = WARM_LANES): Promise<{ reps: number }> {
   const reps = warmReps(scene);
   let i = 0;
