@@ -161,6 +161,16 @@ function keepShaderCache(renderer: WebGPURenderer, KEEP = 600) {
   };
 }
 
+/** 버퍼 크기 한도를 그래픽 카드가 되는 만큼 올려 달라고 한다. 말하지 않으면 WebGPU 기본(버퍼 256MB · 묶음 128MB)으로 막혀, 붙박이장 도어를 다 열고
+ *  ④ 경로 추적을 켜면(형상 한 버퍼 312MB) 화면이 까맣게 나왔다(2026-12-28). 1GB 까지만 — 한도일 뿐 메모리를 미리 잡지 않는다 */
+async function raiseLimits(renderer: WebGPURenderer) {
+  const p = (renderer.backend as any).parameters;
+  const a = await navigator.gpu?.requestAdapter({ powerPreference: p?.powerPreference, featureLevel: 'compatibility' } as GPURequestAdapterOptions).catch(() => null);
+  if (!p || !a) return;
+  const GB = 2 ** 30;
+  p.requiredLimits = { ...p.requiredLimits, maxBufferSize: Math.min(GB, a.limits.maxBufferSize), maxStorageBufferBindingSize: Math.min(GB, a.limits.maxStorageBufferBindingSize) };
+}
+
 function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera): Raster {
   // ?gputime — 프레임 GPU 시간 측정(타임스탬프 쿼리). 성능 비교·최적화 시험용
   // 고성능 그래픽 카드 — 노트북(내장 + 외장)에서 외장을 쓰게. 성능 단계 자동 판정도 이 렌더러가 실제로 쓰는 카드를 본다(main detectQuality)
@@ -189,6 +199,7 @@ function webgpu(scene: THREE.Scene, camera: THREE.PerspectiveCamera): Raster {
     kind: 'webgpu', renderer, ready: false, settleFrames: 48, post,
     supports: new Set(Object.keys(POST_DEFAULTS) as (keyof PostSettings)[]),
     async init() {
+      await raiseLimits(renderer);
       await renderer.init();
       keepShaderCache(renderer);         // 노드 관리자는 init 안에서 생긴다
       pmrem = new GPUPMREMGenerator(renderer);

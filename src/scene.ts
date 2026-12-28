@@ -2846,6 +2846,8 @@ export class Stage {
     perfSec('설비 이름표', performance.now() - pt2);
     // ④ 경로 추적 — 다 쌓이고 노이즈 제거까지 끝나면 같은 그림을 다시 내보내지 않는다(예전엔 매 프레임 FSR 확대 + 화면 복사)
     if (this.mode === 'gpupt') {
+      // 위에서 숨기고 보인 것(카메라 쪽 벽 · 천장) · 여닫은 도어를 넘긴 장면에도 — 안 넘긴 것이 드러났으면 다시 넘긴다
+      if (this.wake > 0 && gpt && !gpt.syncGpuPt(this.scene)) this.sceneChanged();
       if (this.wake > 0 || !gpt?.gpuPtDone()) { if (this.wake > 0) this.wake--; gpt?.renderGpuPt(); }
       return;
     }

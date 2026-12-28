@@ -7,6 +7,7 @@ import type { WebGPURenderer } from 'three/webgpu';
 import { WebGPUPathTracer, OIDNDenoiser, FSRUpscaler } from '../../vendor/three-gpu-pathtracer/src/webgpu/index.js';
 import { Upscaler } from '../../vendor/pmndrs-upscaler/dist/index.js';
 import { initUNetFromURL } from 'oidn-webgpu';
+import { glowPassesLight, SentScene, visibleOnly } from './ptscene';
 
 /** 예제 denoise.js 의 params 그대로 */
 export const GPUPT = { renderScale: 0.5, maxSamples: 6, denoise: true, upscale: true, sharpness: 1 };
@@ -18,6 +19,7 @@ let pt: PT | null = null;
 let den: InstanceType<typeof OIDNDenoiser> | null = null;
 let saved: { tm: THREE.ToneMapping; exp: number } | null = null;
 let owner: WebGPURenderer | null = null;
+const sent = new SentScene();
 
 function make(renderer: WebGPURenderer) {
   if (pt) return pt;
@@ -38,7 +40,16 @@ function make(renderer: WebGPURenderer) {
 function capture(p: PT, scene: THREE.Scene, camera: THREE.Camera) {
   const off: THREE.Light[] = [];
   scene.traverse(o => { const l = o as THREE.Light; if (l.isLight && l.visible && !(l as THREE.AmbientLight).isAmbientLight && l.intensity <= 0) { l.visible = false; off.push(l); } });
-  try { p.setScene(scene, camera); } finally { off.forEach(l => (l.visible = true)); }
+  glowPassesLight(scene);
+  try { visibleOnly(scene, () => p.setScene(scene, camera)); } finally { off.forEach(l => (l.visible = true)); }
+  sent.mark(scene);
+}
+/** 켠 뒤 보임 · 자리가 바뀌었으면 따라간다(카메라 쪽 벽 · 위에서 본 천장 · 도어). false = 안 넘긴 것이 드러났다 — 장면을 다시 넘겨야 한다 */
+export function syncGpuPt(scene: THREE.Scene) {
+  if (!pt) return true;
+  const c = sent.check(scene);
+  if (c !== 'same') pt.updateTransforms();
+  return c !== 'missing';
 }
 
 /** 미리 준비 — 실사를 켜기 전 한가할 때. 켜는 순간 걸리던 첫 비용(실측 1600×1100): 경로 추적 셰이더 컴파일 ~4.5초 ·
