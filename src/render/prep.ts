@@ -134,6 +134,10 @@ const LANES = 4;
 const deadRT = new WeakSet<object>(), watchedRT = new WeakSet<object>();
 const watchRT = (t: THREE.RenderTarget | null) => { if (!t || watchedRT.has(t)) return; watchedRT.add(t); t.addEventListener('dispose', () => deadRT.add(t)); };
 
+/** 재질의 그림 · 값을 가리키는 노드(MaterialReferenceNode)를 지금 짓는 재질로 되돌린다. three 는 이 노드 하나를 모든 재질이 돌려 쓰며 그릴 때마다 가리키는 재질을 바꾼다 —
+ *  쉬어 가는 사이 화면이 다른 물체를 그리면 라이트맵 자리의 그림이 바뀌어(1×1 빛 탐침 ↔ 공간 라이트맵), 샘플러 없이 묶음을 만들고 셰이더에는 샘플러를 적었다
+ *  (2026-12-22 「Binding doesn't exist」 — 처음 굽기의 마지막 단계와 빛 탐침 짓기가 겹치면 거의 매번) */
+const aim = (nb: any) => { for (const n of nb.nodes) if (n.isMaterialReferenceNode && n.node) { n.updateReference(nb); n.updateValue(); } };
 /** 셰이더 하나를 단계마다 쉬어 가며 짓는다(three NodeBuilder.buildAsync 와 같은 순서 — 단계마다 자리 상태를 건다) */
 /** 짓는 동안 재질 · 빛 · 환경이 바뀌었나 — 쉬어 가는 사이 재질이 바뀌면 앞 단계와 뒤 단계가 다른 재질로 지어져 바인딩이 어긋난
  *  셰이더가 나왔다(2026-12-08 「Async render pipeline creation failed … Binding doesn't exist」 — 그 물체가 안 그려질 수 있다). 바뀌었으면 버린다 */
@@ -153,6 +157,7 @@ async function buildPinned(r: R, s: Spot, ro: any): Promise<boolean> {
         if (nodes.nodeBuilderCache.has(key)) return true;   // 그사이 그리기가 먼저 지었다
         if (stamp(ro) !== st0) return false;
         pinned(r, s, () => {
+          aim(nb);
           nb.setBuildStage(stage);
           if (sh === 'fragment' && nb.context.position && nb.context.position.isNode) nb.flowNodeFromShaderStage('vertex', nb.context.position);
           nb.setShaderStage(sh);
@@ -163,7 +168,7 @@ async function buildPinned(r: R, s: Spot, ro: any): Promise<boolean> {
     await pause();
     if (nodes.nodeBuilderCache.has(key)) return true;
     if (stamp(ro) !== st0) return false;
-    pinned(r, s, () => { nb.setBuildStage(null); nb.setShaderStage(null); nb.buildCode(); nb.buildUpdateNodes(); });
+    pinned(r, s, () => { aim(nb); nb.setBuildStage(null); nb.setShaderStage(null); nb.buildCode(); nb.buildUpdateNodes(); });
   } catch (e) {
     console.warn('[미리 짓기] 셰이더 짓기 실패 — 그릴 때 짓는다', e);
     nb = null;

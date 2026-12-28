@@ -419,7 +419,7 @@ function modelOf(k: SysKey | CornerKey | 'island') {
 }
 
 /** 시스템장 줄들을 g(집 mm 원점 at 을 뺀 엔진 m 좌표)에 세운다. 다 붙으면 onReady */
-export function buildDress(g: THREE.Group, lay: DressLayout, at: { x: number; z: number }, onReady?: () => void) {
+export function buildDress(g: THREE.Group, lay: DressLayout, at: { x: number; z: number }, onReady?: () => void): Promise<void> {
   const S = 0.001;
   const jobs: Promise<unknown>[] = [];
   for (const cn of lay.corners) {
@@ -467,5 +467,5 @@ export function buildDress(g: THREE.Group, lay: DressLayout, at: { x: number; z:
       }));
     }
   }
-  void Promise.all(jobs).then(() => onReady?.());
+  return Promise.all(jobs).then(() => onReady?.());
 }

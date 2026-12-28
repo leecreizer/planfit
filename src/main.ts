@@ -17,7 +17,7 @@ import { setSwingMarks } from './houseDoorModels';
 import { fitKitchenWindows } from './kitchenWindows';
 import { houseBath, styleBathDoors, bathModelsReady, bathModelsMissed } from './houseBath';
 import { houseDevices } from './houseDevices';
-import { houseWardrobes, setWardrobeOpen, wardFootprints } from './houseWardrobe';
+import { houseWardrobes, plannerOf, setWardrobeOpen, wardFootprints, wardSpotsGuessed } from './houseWardrobe';
 import { initWardUi, pickWardPart, renderWardPanel, unpickWard, wardPrompt, WARD_EXAMPLES } from './houseWardUi';
 import { houseLampFx } from './houseLights';
 import { isSubKitchenMarks, kitchenOf, kitchenRoomOf, kitchenHouse, marksIn, subKitchenCandidates, subKitchenOf, subKitchenRooms } from './houseKitchen';
@@ -331,7 +331,7 @@ function rebuildRoom() {
   if (hb) ro.group.add(hb);
   const hd = houseDevices(d, () => stage.invalidate(true));          // 집 전체 설비의 실물 모델(천장형 에어컨 · 환기구 · 패널 · 단자판)
   if (hd) ro.group.add(hd);
-  const hw = houseWardrobes(d, () => { paintDoors(); stage.reprobe(); stage.invalidate(true); });        // 방 붙박이장(침실 · 드레스룸마다) — 붙박이장 플래너의 장을 그대로(벽은 자동)
+  const hw = houseWardrobes(d, () => { paintDoors(); stage.reprobe(); stage.invalidate(true); }, () => stage.scheduleSpaceAO());        // 방 붙박이장(침실 · 드레스룸마다) — 붙박이장 플래너의 장을 그대로(벽은 자동)
   if (hw) ro.group.add(hw);
   const hl = houseLampFx(d);           // 집 천장 조명 등기구 — 방마다 메인 · 복도 다운라이트(빛은 라이트맵에 굽는다)
   if (hl) ro.group.add(hl);
@@ -342,6 +342,8 @@ function rebuildRoom() {
 }
 // 여닫이 방문 부품 모델(블렌더)이 집을 처음 지은 뒤에 왔으면 한 번 더 짓는다 — 그 전엔 도면 읽기의 상자 문
 void doorKitReady.then((ok) => { if (ok && doorKitMissed() && d.house) rebuildRoom(); });
+// 붙박이장 카탈로그가 방을 처음 지은 뒤에 왔으면(지을 수 있는 가로를 어림한 자리가 있으면) 한 번 더
+void plannerOf().then(() => { if (wardSpotsGuessed() && d.house) rebuildRoom(); }, () => undefined);
 // 욕실 상품 모델(홈뷰)도 — 처음 지을 때 아직이었으면 한 번 더
 void bathModelsReady.then((ok) => { if (ok && bathModelsMissed() && d.house) rebuildRoom(); });
 // 욕실 기구 표시가 생기기 전에(또는 예전 판 규칙으로) 불러온 집 — 저장된 도면 그림에서 한 번 읽어 넣고 다시 짓는다(사용자 2026-12-07 「욕조가 공간에 안맞게 배치되어있어」)
@@ -4443,7 +4445,8 @@ try {
 robotWant = robotsOf(current);
 hist.sync(encode({ design: d, plan: current }));
 renderHistory();
-void rebuildKitchen();
+stage.kitchenSoon = true;
+void rebuildKitchen().finally(() => { stage.kitchenSoon = false; if (!stage.kitchen) stage.scheduleSpaceAO(); });
 aim();
 /* ───────── 오른쪽 메뉴 — 누른 것에 맞게 ─────────
  * 부엌 장 · 부엌 요소 → 부엌 메뉴, 방 붙박이장 → 붙박이장 메뉴, 빈 곳 → 메뉴를 숨긴다(3D 옆 아이콘은 그대로).

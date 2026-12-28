@@ -14,10 +14,13 @@ import { firstHit } from './rayfast';
 import { potpack } from 'three/addons/libs/potpack.module.js';
 import type { LightIn } from './spaceao.worker';
 import { isShared, shared } from '../dispose';
+import { loadLM, saveLM, type SavedChart } from './lmstore';
 export type { LightIn };
 
 const LIFT = 0.015, PAD = 2, MAX_SIDE = 2048, CELL_MIN = 0.04, WORKERS = Math.min(12, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));   // 4개 고정이었다 — 코어 24 PC 에서 광선이 대부분이라 작업자 수만큼 빨라진다
 const BOUNCE_RAYS = 24;
+/** 작업자에게 한 번에 주는 표본 수 — 한 토막 30 ~ 60ms */
+const CHUNK = 2048;
 /** 두 번 튄 빛까지 광선으로 센 뒤 나머지 튐 어림 배율 — 예전엔 한 번만 세고 1.6 을 곱해 바닥 나무색 · 햇빛 자리 빛이 벽 · 천장에 번지지 않았다
  *  (사용자 2026-11-17 「라이트맵 공간감이 라이트맵 굽기랑 차이가 심한데」 → 2번 — 여러 번 튐까지) */
 const MULTI = 1.2;
@@ -108,14 +111,14 @@ export function provisionalSpaceAO(room: THREE.Object3D): { meshes: THREE.Mesh[]
 /** 진행 중인 굽기만 버린다 — 지금 단 라이트맵은 그대로. 개구부를 끄는 동안(scene beginLiveRoom): 굽기가 끝나며 벽 판을 굽기 때 모양(옛 구멍 자리)으로
  *  되바꾸지 않게. 라이트맵을 통째로 떼면(clearSpaceAO) 재질을 모두 되돌리고 실내 환경맵 · 바닥 반사를 다시 지어 끌기 첫 프레임이 0.18초 멈췄다 */
 export function cancelSpaceAO() { seq++; abortJobs(); }
-/** 작업자가 하던 계산을 바로 끊는다 — 번호(seq)만 올리면 단계(직접 빛 · 튄 빛)가 끝날 때까지 기다렸다 버려서, 처음 열 때 장이 서기 전에 시작한
- *  굽기가 18초를 다 쓰고 나서야 장을 넣은 굽기가 돌았다(장 라이트맵이 30초 넘게 빠짐, 2026-11-20 실측). 작업자를 닫고 기다리던 쪽엔 빈 결과를 준다
- *  (부른 쪽은 번호가 바뀐 것을 보고 버린다). 작업자는 다음 굽기에서 새로 연다 */
+/** 하던 계산을 끊는다 — 번호(seq)만 올리면 단계(직접 빛 · 튄 빛)가 끝날 때까지 기다렸다 버려서, 처음 열 때 장이 서기 전에 시작한 굽기가 18초를 다 쓰고 나서야
+ *  장을 넣은 굽기가 돌았다(2026-11-20 실측). 기다리던 쪽엔 빈 결과를 주고(번호가 바뀐 것을 보고 버린다) 남은 토막을 더 주지 않는다 — 작업자는 받아 둔 토막(두 개, 0.5초 안)만 마친다.
+ *  작업자를 닫지 않는다: 계산 중인 작업자를 terminate 하면 크롬(159)이 드물게 탭째 죽었다(blink V8PerIsolateData::HasInstance 접근 위반 — 2026-12-22 덤프 · 닫기 시험 60여 번에 1번).
+ *  열어 둔 채라 지어 둔 가속 구조도 다시 쓴다 */
+let epoch = 0;
 const pending = new Set<() => void>();
 function abortJobs() {
-  if (!pending.size) return;
-  for (const w of workers) w.terminate();
-  workers.length = 0; sentKey = '';
+  epoch++;
   const fs = [...pending]; pending.clear(); fs.forEach((f) => f());
 }
 // ---- 가구를 옮길 때 — 라이트맵을 떼지 않고 이어 단다(사용자 지시 2026-11-05 「상품 이동하면 라이트맵이 새로 생성되는데 상품 바닥 그림자 아니면 다시 그리지마」).
@@ -125,7 +128,18 @@ let carry: { name: string; geo: THREE.BufferGeometry }[] | null = null;
 // ---- 집 모드 — 주방에서 먼 방은 구운 값을 다시 쓴다. 장을 옮길 때마다 집 전체(방 20칸)를 다시 구우면 14초가 걸렸다(2026-11-19 실측).
 // 조각(방의 한 면)마다 텍셀 묶음을 떠 두었다가, 빛 · 집 모양 · 품질이 같고(keepSig) 주방 물체 둘레(지금 · 앞 굽기) 밖이면 표본을 쏘지 않고 그대로 넣는다.
 // 묶음 = 텍셀마다 36칸: 씨앗 12(튄 빛이 읽는다 — 층마다 rgb) · 한 번 튄 뒤 내보내는 빛 12 · 라이트맵 층 12
-type Keep = { w: number; h: number; d: Float32Array };
+//   저장해 둔 것(lmstore)에서 온 가까운 조각은 라이트맵 층 12칸만(st 12) — 이웃을 새로 구울 때는 쓰지 않는다(전부 저장본일 때만 쓰므로)
+type Keep = { w: number; h: number; d: ArrayLike<number>; st: 36 | 12 };
+/** 굽기 판 — 굽는 계산이 바뀌면 저장해 둔 라이트맵을 버리고 새로 굽는다. 값은 이 파일 · 작업자 · 광선 코드의 지문(tools/probe-lmver.ts 가 맞는지 보고, 틀리면 새 값을 알려 준다) */
+const LM_VER = 'b4e7c50b';
+/** 단계 사이에 다시 쓰는 준비 — 조각 · 자리 · 가림 형상은 단계마다 같다. 예전엔 여섯 단계가 저마다 다시 해 단계마다 1초 가까이 들었다(2026-12-22 실측).
+ *  물체 · 형상 · 자리 · 색이 하나라도 달라졌으면(늦게 들어온 가구 등) 다시 한다 */
+type Prep = { seq: number; R: THREE.Mesh[]; geo: THREE.BufferGeometry[]; sig: string; list: Chart[]; W: number; H: number; cell: number; dummy: { w: number; h: number; x: number; y: number }; nWall: number; nShell: number; key: string; print: string };
+let prep: Prep | null = null, stagePrint = '';
+const F16 = (globalThis as unknown as { Float16Array?: { new (n: number): Float32Array; new (b: ArrayBufferLike, o: number, n: number): Float32Array } }).Float16Array;
+/** 섞기(지문) 하나 — 순서와 상관없이 더할 수 있게 물체마다 따로 내서 합친다. 두 벌(h[0] · h[1]) */
+const mixIn = (h: Uint32Array, a: number, b: number) => { h[0] = (h[0] + Math.imul(a ^ (a >>> 15), 0x85ebca6b)) >>> 0; h[1] = (h[1] + Math.imul(b ^ (b >>> 13), 0xc2b2ae35)) >>> 0; };
+const strHash = (t: string) => { let a = 0x811c9dc5; for (let i = 0; i < t.length; i++) a = Math.imul(a ^ t.charCodeAt(i), 0x01000193); return a >>> 0; };
 let keepSig = '', keep = new Map<string, Keep>(), keepDyn: THREE.Box3 | null = null;
 // ---- 나눠 굽기(단계) — 집 모드에서 아직 구운 적 없는 먼 공간이 있으면 공간 순위(houseScene lmRank)대로 나눠 굽고 단계마다 입힌다.
 //   0 단계 = 주방이 든 공간 · 부엌 장(먼 곳 아님), 다음 단계 = 먼 공간을 순위 하나씩. 앞 단계에서 구운 조각은 다음 단계에서 그대로 다시 쓰고(stageKeep),
@@ -218,6 +232,9 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   qual: { cell: number; bounce: number } = { cell: CELL_MIN, bounce: BOUNCE_RAYS }, kitchen: THREE.Mesh[] = [], opts: { stage?: number; prewarm?: (meshes: THREE.Mesh[], geos: THREE.BufferGeometry[]) => Promise<void> } = {}): Promise<string | null> {
   const my = ++seq, t0 = performance.now(), stage = opts.stage ?? 0;
   runAt = t0; runTag = '조각 나누기';
+  // 구간별 걸린 시간(개발 서버에만 남긴다) — 어디를 줄일지 보려고
+  const steps: string[] = []; let stepAt = t0;
+  const step = (n: string) => { const t = performance.now(); steps.push(`${n} ${Math.round(t - stepAt)}`); stepAt = t; };
   if (stage === 0) { stageKeep = new Map(); stageLeft = 0; }
   room.updateMatrixWorld(true); extra.forEach(o => o.updateMatrixWorld(true));
   // ---- 받는 면 — 공간 면 메시(불투명) + 부엌 장의 판 면(kitchen — 고르기는 scene.ts kitchenReceivers). 한 장의 라이트맵에 같이 굽는다:
@@ -230,7 +247,10 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
 
   // ---- 조각(평면) 나누기 — 월드 좌표 축 정렬 면. 삼각형 법선의 큰 축 · 방향 · 평면 위치(5mm)
   const srcGeo = R.map(m => m.geometry);   // 굽기 시작 때의 형상 — 끝에서 그대로면 uv1 값만 옮긴다(아래 입히기)
-  const geos = R.map(m => (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()));
+  const occM = occMeshes(room, extra, new Set(R)), occSig = `${qual.cell}|${qual.bounce}|${sigOf(R)}|${sigOf(occM.ms)}`;
+  const again = stage > 0 && prep && prep.seq === my - 1 && prep.sig === occSig && prep.R.length === R.length && R.every((m, i) => m === prep!.R[i] && m.geometry === prep!.geo[i]) ? prep : null;
+  prep = null;
+  const geos = again ? [] : R.map(m => (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()));
   const charts = new Map<string, Chart>();
   const p = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nn = new THREE.Vector3();
   // 굽기 준비(조각 나누기 · 장 속 면 판정 · 가림 형상 모으기)도 끊어 돈다 — 집 전체에서 한 번에 0.66초 멈췄다(2026-11-25 실측). 끊은 사이 다른 굽기가 시작됐으면 버린다
@@ -258,14 +278,15 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       for (const q of p) { c.u0 = Math.min(c.u0, q.getComponent(u)); c.u1 = Math.max(c.u1, q.getComponent(u)); c.v0 = Math.min(c.v0, q.getComponent(v)); c.v1 = Math.max(c.v1, q.getComponent(v)); }
     }
   }
-  const list = [...charts.values()];
+  step('조각');
+  const list: Chart[] = again ? again.list.map((c) => ({ ...c, pend: undefined, kept: undefined, key: undefined })) : [...charts.values()];
   runTag = '장 속 면 판정';
   // 장 안쪽 면 — 면 앞 5cm 가 장 메시 상자 안이면(문 뒤 · 장 속 칸 · 장끼리 맞붙은 옆면 · 상판 밑) 굽지 않고 방 평균 한 칸(아래 dummy)을 같이 쓴다.
   //   보통 안 보이는데 장 표본의 대부분이었다(2026-11-17 실측 장 표본 15만 · 굽기 15초)
-  const kMeshes = R.slice(shellR.length), kBoxes = kMeshes.map((m) => new THREE.Box3().setFromObject(m));
+  const kMeshes = R.slice(shellR.length), kBoxes = again ? [] : kMeshes.map((m) => new THREE.Box3().setFromObject(m));
   /** 그 메시가 속한 장(배치 항목 묶음) — 없으면 메시 자신 */
   const itemOf = (m: THREE.Object3D) => { for (let p: THREE.Object3D | null = m; p; p = p.parent) if (p.userData.item) return p; return m; };
-  if (kBoxes.length) {
+  if (kBoxes.length && !again) {
     const pr = new THREE.Vector3(), rc = new THREE.Raycaster(), o = new THREE.Vector3(), dir = new THREE.Vector3(), hitOf = firstHit(kMeshes, kBoxes);   // 삼각형을 다 훑지 않고(render/rayfast.ts)
     for (const c of list) {
       if (c.mesh < shellR.length) continue;
@@ -296,15 +317,17 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       if (shut >= 3) c.skip = true;
     }
   }
+  step('장 속');
   runTag = '칸 크기 · 자리 잡기 · 표본 만들기';
-  const dummy = { w: 3, h: 3, x: 0, y: 0 };
+  const dummy = again?.dummy ?? { w: 3, h: 3, x: 0, y: 0 };
   // ---- 텍셀 크기 — 전체 면적이 한 장(최대 2048)에 들어가게, 4cm 보다 촘촘하진 않게
   const houseMode = shellR.some((m) => m.userData.houseRoom);
   const area = list.reduce((s, c) => s + (c.u1 - c.u0 + 0.04) * (c.v1 - c.v0 + 0.04) / ((R[c.mesh].userData.lmCell as number | undefined) ?? 1) ** 2, 0);
   let cell = Math.max(qual.cell, Math.sqrt(area / (0.55 * 1024 * 1024)));
   if (houseMode) cell = Math.ceil(cell / 0.005 - 1e-6) * 0.005;   // 다시 쓰는 묶음의 칸 수가 장 넓이에 따라 달라지지 않게
-  let dims = { w: 0, h: 0 };
-  for (let tries = 0; tries < 6; tries++) {
+  if (again) cell = again.cell;
+  let dims = { w: again?.W ?? 0, h: again?.H ?? 0 };
+  for (let tries = 0; tries < 6 && !again; tries++) {
     // 얇은 조각(한 변 25cm 미만 — 걸레받이 6cm·몰딩·창대 옆면)은 텍셀을 1/4(1cm)로 — 4cm 면 두 칸뿐이라 바닥 모서리 쪽 그늘 변화가 안 담겨
     // 밝은 띠로 보였다(사용자 지적 2026-11-04 「걸레받이 라이트맵도 공간하고 똑같이」)
     list.forEach(c => {
@@ -327,7 +350,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   // ---- uv1 — 조각 안 위치를 텍셀 단위로
   geos.forEach(g => g.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2)));
   const q = new THREE.Vector3();
-  for (const c of list) {
+  if (!again) for (const c of list) {
     const g = geos[c.mesh], pos = g.getAttribute('position'), uv1 = g.getAttribute('uv1') as THREE.BufferAttribute, mw = R[c.mesh].matrixWorld;
     if (c.skip) { for (const tri of c.tris) for (let k = 0; k < 3; k++) uv1.setXY(tri * 3 + k, (dummy.x + 1.5) / W, (dummy.y + 1.5) / H); continue; }
     for (const tri of c.tris) for (let k = 0; k < 3; k++) {
@@ -335,6 +358,35 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       uv1.setXY(vi, (c.box!.x + c.pad! + (q.getComponent(c.u) - c.u0) / c.cell! + 0.5) / W, (c.box!.y + c.pad! + (q.getComponent(c.v) - c.v0) / c.cell! + 0.5) / H);
     }
   }
+  stretch(); runAt = performance.now(); runTag = '가림 형상 모으기';
+  // ---- 가림 형상 — 공간 면 삼각형을 앞에(아틀라스 UV 를 안다 — 튄 빛이 그 자리 빛을 읽는다), 그다음 나머지. 앞 단계와 같으면 작업자가 갖고 있는 것을 그대로 쓴다
+  const r3 = (a: number[]) => a.map((v) => Math.round(v * 1000) / 1000).join(',');
+  const lightSig = [qual.cell, qual.bounce, cell.toFixed(4), r3(light.sunDir), r3(light.sunRgb), light.wins.map((w) => r3([...w.c, ...w.u, ...w.v, ...w.n, ...w.rgb, w.cosA ?? 0, w.range ?? 0])).join(';'), light.spots.map((sp) => r3([...sp.p, ...sp.d, ...sp.rgb, sp.cosO, sp.layer ?? 3])).join(';'), (light.rects ?? []).map((w) => r3([...w.c, ...w.u, ...w.v, ...w.n, ...w.rgb, w.layer ?? 2, w.cosA ?? 0, w.range ?? 0])).join(';')].join('|');
+  let geo: { occ: Float32Array; uv: Float32Array; alb: Float32Array; nShell: number } | null = null, key = again?.key ?? '', nShell = again?.nShell ?? 0, nWall = again?.nWall ?? 0, print = again?.print ?? '';
+  if (!again) {
+    let nv = 0; for (const g of geos) nv += g.getAttribute('position').count;
+    nShell = nv / 3;
+    const occ = new Float32Array(nv * 3 + occM.nv * 3), uvA = new Float32Array(nv * 2), alb = new Float32Array(nShell * 3 + occM.nt * 3), hash = new Uint32Array(2);
+    let po = 0, uo = 0, ao = 0;
+    for (let mi = 0; mi < geos.length; mi++) {
+      if (due()) { await pause(); if (gone()) return null; }
+      const g = geos[mi], pos = g.getAttribute('position'), uv1 = g.getAttribute('uv1'), mw = R[mi].matrixWorld, al = albedoOf(R[mi]), p0 = po;
+      for (let i = 0; i < pos.count; i++) { q.fromBufferAttribute(pos, i).applyMatrix4(mw); occ[po++] = q.x; occ[po++] = q.y; occ[po++] = q.z; uvA[uo++] = uv1.getX(i); uvA[uo++] = uv1.getY(i); }
+      for (let t = 0; t < pos.count / 3; t++) { alb[ao++] = al[0]; alb[ao++] = al[1]; alb[ao++] = al[2]; }
+      hashMesh(hash, occ, p0, po, al, strHash(R[mi].name) ^ (mi < shellR.length ? 1 : 2));
+    }
+    if (!await collectOcc(occM.ms, occ, po, alb, ao, hash, () => my === seq)) { geos.forEach(g => g.dispose()); return null; }
+    // 형상 지문 — 같으면 작업자가 가속 구조를 그대로 쓴다(가림 형상 · 반사율은 다시 보내지 않는다). 작업자가 가진 삼각형 순서까지 같아야 하므로 순서대로 훑은 값도
+    let hsum = occ.length; for (let i = 0; i < occ.length; i += 97) hsum = (hsum * 31 + Math.round(occ[i] * 1000)) | 0;
+    key = `${occ.length}:${hsum}:${hash[0]}:${hash[1]}`;
+    // 묻힘 검사의 「벽 뒤」는 공간 면만 — 장 판을 맞은 것은 벽 속이 아니다(받는 면엔 장도 있지만 앞쪽 nWall 개만 공간 면)
+    nWall = geos.slice(0, shellR.length).reduce((s, g) => s + g.getAttribute('position').count / 3, 0);
+    geo = { occ, uv: uvA, alb, nShell };
+    const ins = (Array.isArray(inside) ? inside : [inside]).map((b) => r3([...b.min.toArray(), ...b.max.toArray()])).join(';');
+    print = houseMode ? `${LM_VER}|${W}x${H}|${occ.length}:${hash[0]}:${hash[1]}|${list.length}|${lightSig}|${ins}` : '';
+  }
+  if (stage === 0) stagePrint = print; else if (stagePrint !== print) stagePrint = '';   // 단계 사이에 집이 달라졌으면 저장하지 않는다
+  step('형상');
   // ---- 표본 — 조각 상자(여백 포함)의 텍셀 가운데마다, 면 위 1.5cm. 텍셀마다 조각 번호(번짐·메우기를 조각 안에서만)
   const texOf: number[] = [], smp: number[] = [];
   const chartOf = new Int32Array(W * H).fill(-1);
@@ -359,9 +411,8 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   else { for (const [k, b] of kSig) if (!prevKSig.has(k)) dyn.union(b); for (const [k, b] of prevKSig) if (!kSig.has(k)) dyn.union(b); }
   if (!dyn.isEmpty()) dyn.expandByScalar(1);
   if (houseMode) {
-    const r3 = (a: number[]) => a.map((v) => Math.round(v * 1000) / 1000).join(',');
     let hh = 7; for (const m of shellR) if (m.userData.houseRoom) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere!; hh = (hh * 31 + (g.index ? g.index.count : g.getAttribute('position').count) + Math.round((bs.center.x + bs.center.y * 3 + bs.center.z * 7 + bs.radius * 11) * 1000)) | 0; }
-    const sig = [qual.cell, qual.bounce, cell.toFixed(4), r3(light.sunDir), r3(light.sunRgb), light.wins.map((w) => r3([...w.c, ...w.u, ...w.v, ...w.n, ...w.rgb, w.cosA ?? 0, w.range ?? 0])).join(';'), light.spots.map((sp) => r3([...sp.p, ...sp.d, ...sp.rgb, sp.cosO, sp.layer ?? 3])).join(';'), (light.rects ?? []).map((w) => r3([...w.c, ...w.u, ...w.v, ...w.n, ...w.rgb, w.layer ?? 2, w.cosA ?? 0, w.range ?? 0])).join(';'), hh].join('|');
+    const sig = `${lightSig}|${hh}`;
     if (sig !== keepSig) { keep = new Map(); keepSig = sig; keepDyn = null; }
   } else if (keep.size) { keep = new Map(); keepSig = ''; keepDyn = null; }
   const cbx = new THREE.Box3(), dynPrev = prevKSig ? null : keepDyn;   // 바뀐 것만 비교할 수 있으면 앞 굽기 둘레는 다시 굽지 않는다(그때 이미 반영)
@@ -374,6 +425,22 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     return !(!dyn.isEmpty() && dyn.intersectsBox(cbx)) && !(dynPrev && dynPrev.intersectsBox(cbx));
   };
   let nKept = 0;
+  // 저장해 둔 라이트맵 — 지문이 같으면 굽지 않고 그대로 입힌다. 조각이 하나라도 없으면 쓰지 않는다
+  const pkSeen = new Map<string, number>(), pk = list.map((c) => {
+    if (c.skip) return '';
+    const m = R[c.mesh], k = `${m.name}|${m.userData.houseRoom ?? ''}|${c.part ?? ''}|${c.ax}|${c.sg}|${c.plane.toFixed(3)}|${c.u0.toFixed(3)},${c.v0.toFixed(3)},${c.u1.toFixed(3)},${c.v1.toFixed(3)}|${c.cell!.toFixed(4)}`, n = pkSeen.get(k) ?? 0;
+    pkSeen.set(k, n + 1); return `${k}#${n}`;
+  });
+  const saved = stage === 0 && print ? await loadLM(print) : null;
+  if (gone()) return null;
+  const savedAt = saved ? new Map(saved.charts.map((c) => [c.k, c])) : null;
+  const fromSaved = (ci: number): Keep | undefined => {
+    const v = savedAt?.get(pk[ci]), b = list[ci].box!; if (!v || v.w !== b.w || v.h !== b.h) return undefined;
+    const st = v.far ? 36 : 12, n = v.w * v.h * st;
+    if (F16) return { w: v.w, h: v.h, st, d: new F16(saved!.data.buffer, saved!.data.byteOffset + v.at * 2, n) };
+    const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = THREE.DataUtils.fromHalfFloat(saved!.data[v.at + i]);
+    return { w: v.w, h: v.h, st, d };
+  };
   /** 집(방) 밖을 보는 조각 — 굽지 않는다. 예전엔 0(검정)으로 남아 창틀 · 문틀 바깥면이 밖에서 보면 새까맸다(사용자 2026-11-20 외부 사진). 아래에서 집 안 평균으로 채운다 */
   const outside: number[] = [];
   // 먼저 조각마다 — 집 밖인가 · 다시 쓸 값이 있나(먼 곳 keep · 앞 단계 stageKeep). 안 구운 조각의 순위 가운데 가장 앞선 것이 이번 단계
@@ -393,9 +460,11 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       if (kp && kp.w === b.w && kp.h === b.h) c.kept = kp;
     }
     if (!c.kept && stage > 0) { const kp = stageKeep.get(c.skey); if (kp && kp.w === b.w && kp.h === b.h) c.kept = kp; }
+    if (savedAt) c.kept = fromSaved(ci) ?? c.kept;
     if (c.kept) { nKept += b.w * b.h; for (let ty = 0; ty < b.h; ty++) for (let tx = 0; tx < b.w; tx++) chartOf[(b.y + ty) * W + b.x + tx] = ci; return; }
     todo.push(c);
   });
+  if (todo.length && savedAt) for (const c of list) if (c.kept?.st === 12) { c.kept = undefined; nKept -= c.box!.w * c.box!.h; todo.push(c); }   // 모자란 저장본 — 가까운 조각은 새로 굽는다
   const level = todo.length ? Math.min(...todo.map(rankOf)) : 0;
   stageLeft = new Set(todo.map(rankOf).filter((r) => r > level)).size;
   const todoSet = new Set(todo);
@@ -417,31 +486,17 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       smp.push(w[0], w[1], w[2], n[0], n[1], n[2]); texOf.push(ti); chartOf[ti] = ci;
     }
   });
-  stretch(); runAt = performance.now(); runTag = '가림 형상 모으기';
-  // ---- 가림 형상 — 공간 면 삼각형을 앞에(아틀라스 UV 를 안다 — 튄 빛이 그 자리 빛을 읽는다), 그다음 나머지
-  const shellPos: number[] = [], shellUV: number[] = [], shellAlb: number[] = [];
-  geos.forEach((g, mi) => {
-    const pos = g.getAttribute('position'), uv1 = g.getAttribute('uv1'), mw = R[mi].matrixWorld, al = albedoOf(R[mi]);
-    for (let i = 0; i < pos.count; i++) { q.fromBufferAttribute(pos, i).applyMatrix4(mw); shellPos.push(q.x, q.y, q.z); shellUV.push(uv1.getX(i), uv1.getY(i)); }
-    for (let t = 0; t < pos.count / 3; t++) shellAlb.push(...al);
-  });
-  const rest = await collectOcc(room, extra, new Set(R), () => my === seq);
-  if (!rest || my !== seq) { geos.forEach(g => g.dispose()); return null; }
-  const nShell = shellPos.length / 9;
-  const occ = new Float32Array(shellPos.length + rest.pos.length); occ.set(shellPos); occ.set(rest.pos, shellPos.length);
-  const uvA = new Float32Array(shellUV);   // 공간 면 삼각형만(작업자는 앞쪽 nShell 개만 UV 를 읽는다)
-  const alb = new Float32Array(occ.length / 9 * 3); alb.set(shellAlb); alb.set(rest.alb, shellAlb.length);
-  // 형상 지문 — 같으면 작업자가 BVH 를 그대로 쓴다(가림 형상·반사율은 다시 보내지 않는다)
-  let hsum = occ.length; for (let i = 0; i < occ.length; i += 97) hsum = (hsum * 31 + Math.round(occ[i] * 1000)) | 0;
-  const key = `${occ.length}:${hsum}`, tPrep = performance.now() - t0;
+  step('표본');
+  const tPrep = performance.now() - t0;
   const smpA = new Float32Array(smp);
 
   // ---- 1단계: 직접 닿는 빛(씨앗) · 창 하늘빛 · 다운라이트 층 · 묻힘
-  // 묻힘 검사의 「벽 뒤」는 공간 면만 — 장 판을 맞은 것은 벽 속이 아니다(받는 면엔 장도 있지만 앞쪽 nWall 개만 공간 면)
-  const nWall = geos.slice(0, shellR.length).reduce((s, g) => s + g.getAttribute('position').count / 3, 0);
   runTag = '가림 형상 묶기 · 작업자로 보내기'; stretch();
-  const d1 = await runJobs(key, { occ, uv: uvA, alb, nShell }, smpA, 20, { mode: 'direct', light, rays: 32, nWall }, undefined, String(my));
+  // 입힐 때 쓸 재질 셰이더는 광선을 쏘는 동안 미리 짓는다(끝에서 한 번 더 확인 — 그사이 바뀐 것만)
+  const early = !again && opts.prewarm ? opts.prewarm(R, geos).catch(() => undefined) : null;
+  const d1 = !texOf.length ? { out: new Float32Array(0), ms: [0, 0], tris: occM.nt + nShell } : await runJobs(key, geo, smpA, 20, { mode: 'direct', light, rays: 32, nWall }, undefined, String(my));
   if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
+  step('직접 광선');
   runAt = performance.now(); runTag = '직접 빛 받아 담기 · 메우기';
   const N = W * H;
   // 켠 층 — 그 층에 빛이 하나라도 있나. 안 켠 층은 배열을 만들지 않고 손질(메우기 · 고르기)도 건너뛴다(천장 조명 「없음」이면 해 · 창 두 층뿐 — 예전과 같은 양)
@@ -449,6 +504,10 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   for (const sp of light.spots) on[sp.layer === 2 ? 2 : 3] = true;
   for (const w of light.rects ?? []) on[w.layer === 3 ? 3 : 2] = true;
   const act = [0, 1, 2, 3].filter((l) => on[l]);
+  // 이번에 구운 조각 · 그 텍셀만 손질한다 — 예전엔 단계마다 집 전체 텍셀(93만)을 여러 번 훑어, 굽는 양이 적은 단계도 2.5초씩 걸렸다(2026-12-22 실측)
+  const fresh: number[] = []; list.forEach((c, ci) => { if (c.box && !c.skip && !c.kept && !c.pend && todoSet.has(c)) fresh.push(ci); });
+  const boxes = fresh.map((ci) => ({ ci, ...list[ci].box! }));
+  const AT = new Int32Array(texOf);
   // seed = 12 칸(층마다 rgb). dLay[층] = 라이트맵에 담을 직접광(1 창 하늘빛 · 2 메인 · 3 다운라이트 — 해는 실시간이 그린다). cav = 가까운 트임(50cm 안 가림, 1 = 트임)
   const seed = new Float32Array(N * 12), has = new Uint8Array(N), cav = new Float32Array(N).fill(1);
   const dLay: (Float32Array | null)[] = [null, on[1] ? new Float32Array(N * 3) : null, on[2] ? new Float32Array(N * 3) : null, on[3] ? new Float32Array(N * 3) : null];
@@ -469,33 +528,28 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   }
   // 방 평균 빛(가구가 내보내는 빛 어림) — 두 층
   /** 다시 쓰는 조각의 텍셀마다 — (라이트맵 텍셀 번호, 묶음, 묶음 안 자리) */
-  const fromKeep = (fn: (ti: number, d: Float32Array, o: number) => void) => { for (const c of list) { const kp = c.kept; if (!kp) continue; const b = c.box!; for (let ty = 0; ty < b.h; ty++) for (let tx = 0; tx < b.w; tx++) fn((b.y + ty) * W + b.x + tx, kp.d, (ty * b.w + tx) * 36); } };
-  fromKeep((ti, d, o) => { for (let c = 0; c < 12; c++) seed[ti * 12 + c] = d[o + c]; has[ti] = 1; });
+  const fromKeep = (fn: (ti: number, d: ArrayLike<number>, o: number, full: boolean) => void) => { for (const c of list) { const kp = c.kept; if (!kp) continue; const b = c.box!; for (let ty = 0; ty < b.h; ty++) for (let tx = 0; tx < b.w; tx++) fn((b.y + ty) * W + b.x + tx, kp.d, (ty * b.w + tx) * kp.st, kp.st === 36); } };
+  fromKeep((ti, d, o, full) => { if (full) for (let c = 0; c < 12; c++) seed[ti * 12 + c] = d[o + c]; has[ti] = 1; });
   const avg: number[] = new Array(12).fill(0); let cnt = 0;
   for (let i = 0; i < N; i++) if (has[i]) { for (let c = 0; c < 12; c++) avg[c] += seed[i * 12 + c]; cnt++; }
   avg.forEach((_, c) => (avg[c] /= Math.max(1, cnt)));
   /** 뒤 단계 조각의 텍셀마다 */
   const forPend = (fn: (ti: number) => void) => { for (const c of list) { if (!c.pend) continue; const b = c.box!; for (let ty = 0; ty < b.h; ty++) for (let tx = 0; tx < b.w; tx++) fn((b.y + ty) * W + b.x + tx); } };
   forPend((ti) => { for (let c = 0; c < 12; c++) seed[ti * 12 + c] = avg[c]; });   // 튄 광선이 아직 안 구운 공간을 맞으면 방 평균 빛으로
-  /** 메우기(dilate)할 칸 표시 — 뒤 단계 조각 텍셀은 메우지 않는다(채운 것으로 본다). 예전엔 단계마다 아직 안 구운 공간 텍셀을 전부 메울 대상으로 보고
-   *  집 전체를 8번씩 훑어, 굽는 양이 적은 단계도 2~3초씩 걸렸다(2026-11-23 실측) */
-  const fillMask = () => { const m = has.slice(); forPend((ti) => { m[ti] = 1; }); return m; };
-  if (dAll.length) await dilate(dAll, fillMask(), chartOf, W, H, 3);
-  await dilate([seed], fillMask(), chartOf, W, H, 12);
-  await dilate([cav], fillMask(), chartOf, W, H, 1);
+  if (dAll.length) await dilate(dAll, has, boxes, chartOf, W, 3);
+  await dilate([seed], has, boxes, chartOf, W, 12);
+  await dilate([cav], has, boxes, chartOf, W, 1);
   // 트임 고르기 — 광선 16개를 텍셀마다 돌려 쏴 값이 텍셀마다 흔들렸다. 그대로 튄 빛을 나누고 곱하면(하늘빛까지) 벽 · 천장에 10~30cm 얼룩이 남았다
   //   (사용자 2026-11-23 「라이트맵 퀄리티가 너무 떨어지는데?」). 트임은 50cm 에 걸쳐 천천히 변하는 값이라 같은 조각 안 3×3 두 번으로 고르게 해도 모서리 그늘 모양은 남는다
   {
-    const c3 = new Float32Array(N * 3); for (let i = 0; i < N; i++) c3[i * 3] = c3[i * 3 + 1] = c3[i * 3 + 2] = cav[i];
-    await blurChart(c3, chartOf, W, H, 1, 2);
-    for (let i = 0; i < N; i++) if (chartOf[i] >= 0) cav[i] = c3[i * 3];
+    await blurChart(cav, boxes, chartOf, W, 1, 2);
   }
   // 창 · 문 부품(창틀 · 창짝 · 문틀 · 문짝)은 트임을 쓰지 않는다 — 벽 속 개구부(창틀이 벽면에서 2cm · 창짝은 더 들어감)에 박혀 있어
   //   50cm 광선 대부분이 옆 벽 두께 · 이웃 틀에 바로 닿아, 방 모서리 그늘용 값이 틀 앞면을 벽보다 한참 어둡게 · 부품마다 다른 판처럼 만들었다
   //   (사용자 2026-11-23 「창문 프레임은 라이트맵이 이상한데?」 — 트임을 빼면 틀 밝기가 옆 벽과 같아짐, 시험 A/C)
   {
     const open = list.map((c) => /^(window-|door-|entry-)/.test(R[c.mesh].name));
-    for (let i = 0; i < N; i++) { const ci = chartOf[i]; if (ci >= 0 && open[ci]) cav[i] = 1; }
+    for (const i of AT) if (open[chartOf[i]]) cav[i] = 1;
   }
 
   /** 세계 좌표 격자 고르기 — 표본 자리를 G(m) 격자에 세모꼴(삼선형)로 나눠 담고 같은 가중으로 다시 읽는다. 면 방향(6) · 방 · 격자 칸이 열쇠 */
@@ -538,20 +592,22 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       arrs.forEach((_, j) => { for (let ch = 0; ch < 3; ch++) out[j][ti * 3 + ch] = acc[j * 3 + ch] / ws; });
     }
     arrs.forEach((a, j) => a.set(out[j]));
-    await dilate(arrs, fillMask(), chartOf, W, H, 3);   // 조각 둘레 여백 텍셀을 고른 값으로 다시
+    await dilate(arrs, has, boxes, chartOf, W, 3);   // 조각 둘레 여백 텍셀을 고른 값으로 다시
   };
 
+  step('메우기 · 트임');
   // ---- 2단계: 한 번 튄 빛(켠 층마다)
   stretch();
-  const d2 = await runJobs(key, null, smpA, 12, { mode: 'bounce', light, rays: qual.bounce, src: seed, W, H, avg, act }, new Int32Array(texOf), String(my));
+  const d2 = !texOf.length ? d1 : await runJobs(key, null, smpA, 12, { mode: 'bounce', light, rays: qual.bounce, src: seed, W, H, avg, act }, new Int32Array(texOf), String(my));
   if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
+  step('튄 광선 1');
   runAt = performance.now(); runTag = '튄 빛 받아 담기';
   const bnc: (Float32Array | null)[] = on.map((v) => (v ? new Float32Array(N * 3) : null));
   const bAll = bnc.filter((a): a is Float32Array => !!a);
   const takeBounce = async (out: Float32Array) => {
     for (const a of bAll) a.fill(0);
     for (let i = 0; i < texOf.length; i++) { if ((i & 16383) === 0 && due()) await pause(); const ti = texOf[i]; if (has[ti]) for (const l of act) { const a = bnc[l]!; for (let c = 0; c < 3; c++) a[ti * 3 + c] = out[i * 12 + l * 3 + c]; } }
-    await dilate(bAll, fillMask(), chartOf, W, H, 3);
+    await dilate(bAll, has, boxes, chartOf, W, 3);
   };
   await takeBounce(d2.out);
   // ---- 3단계: 두 번 튄 빛 — 면이 내보내는 빛 = 직접 든 빛 + 한 번 튄 빛. 다시 모으면 1 · 2 번 튐이 같이 담긴다(햇빛 자리 → 바닥 → 벽 · 천장)
@@ -559,13 +615,15 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   {
     const avg2: number[] = new Array(12).fill(0); let n2 = 0;
     for (let i = 0; i < N; i++) { if ((i & 65535) === 0 && due()) await pause(); for (const l of act) { const a = bnc[l]!; for (let c = 0; c < 3; c++) src2[i * 12 + l * 3 + c] = seed[i * 12 + l * 3 + c] + a[i * 3 + c]; } }
-    fromKeep((ti, d, o) => { for (let c = 0; c < 12; c++) src2[ti * 12 + c] = d[o + 12 + c]; });
+    fromKeep((ti, d, o, full) => { if (full) for (let c = 0; c < 12; c++) src2[ti * 12 + c] = d[o + 12 + c]; });
     for (let i = 0; i < N; i++) { if ((i & 65535) === 0 && due()) await pause(); if (has[i]) { for (let c = 0; c < 12; c++) avg2[c] += src2[i * 12 + c]; n2++; } }
     avg2.forEach((_, c) => (avg2[c] /= Math.max(1, n2)));
     forPend((ti) => { for (let c = 0; c < 12; c++) src2[ti * 12 + c] = avg2[c]; });
+  step('담기 2');
     stretch();
-    const d3 = await runJobs(key, null, smpA, 12, { mode: 'bounce', light, rays: qual.bounce, src: src2, W, H, avg: avg2, act }, new Int32Array(texOf), String(my));
+    const d3 = !texOf.length ? d1 : await runJobs(key, null, smpA, 12, { mode: 'bounce', light, rays: qual.bounce, src: src2, W, H, avg: avg2, act }, new Int32Array(texOf), String(my));
     if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
+  step('튄 광선 2');
     runAt = performance.now(); runTag = '두 번 튄 빛 받아 담기 · 고르기';
     await takeBounce(d3.out);
   }
@@ -577,13 +635,16 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   //   큰 흐름(방 어디가 밝은가)은 격자로 고르게, 가까운 그늘은 텍셀마다(사용자 2026-11-20 「라이트맵 잘 안구워지는」 · 「코너쪽 라이트맵이 이상해」).
   //   트임이 아주 작은 곳(장 속 판)은 나눌 때 값이 튀지 않게 바닥값을 두고, 고를 때 덜 섞는다
   const CAV_MIN = 0.2;
-  for (let i = 0; i < N; i++) { if (chartOf[i] < 0) continue; const f = 1 / Math.max(cav[i], CAV_MIN); for (const a of bAll) for (let c = 0; c < 3; c++) a[i * 3 + c] *= f; }
+  for (const i of AT) { const f = 1 / Math.max(cav[i], CAV_MIN); for (const a of bAll) for (let c = 0; c < 3; c++) a[i * 3 + c] *= f; }
+  step('담기 3');
   await smoothWorld(bAll, 0.3, cav);
-  for (let i = 0; i < N; i++) { if (chartOf[i] < 0) continue; const f = cav[i]; for (const a of bAll) for (let c = 0; c < 3; c++) a[i * 3 + c] *= f; }
+  for (const i of AT) { const f = cav[i]; for (const a of bAll) for (let c = 0; c < 3; c++) a[i * 3 + c] *= f; }
   // 창 하늘빛 · 다운라이트 직접 빛 — 창마다 광선이 몇 개뿐이라(먼 창 2×2) 텍셀마다 잡티가 벽에 세로 줄무늬로 남았다(같은 지적).
   //   그늘 경계가 살 만큼 촘촘한 12cm 격자로 고르게(조각 경계도 넘어서)
+  step('고르기 30cm');
   if (dAll.length) await smoothWorld(dAll, 0.12);
   if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }   // 끊어 도는 사이 다른 굽기가 시작됐으면 버린다
+  step('고르기 12cm');
   // 모서리 그늘 — 위의 튄 빛 그늘(트임 1제곱)만으로는 모서리가 거의 안 어두웠다: 이 집들은 창으로 드는 하늘빛 비중이 크다(사용자 2026-11-20 「별 차이가 없는데?」).
   //   튄 빛은 트임을 한 번 더(제곱), 하늘빛 · 다운라이트 직접 빛도 트임²의 70% 만큼 줄인다. 그리고 공간 묶음(벽 없이 이어진 방들 · 부엌 장)마다
   //   빛 총량(넓이 가중)을 그대로 되돌린다 — 막힌 공간에서 빛은 사라지지 않는다: 모서리가 덜 받은 만큼 트인 곳이 받는다(사용자 「빛이 사라지진 안잖아」)
@@ -592,10 +653,9 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     // 텍셀마다 글자 열쇠 Map 을 두드리면 110만 텍셀 × 2번에 80ms 화면이 멈췄다(2026-11-26 실측) — 조각마다 묶음 번호를 미리 구해 배열에 모은다
     const gIdx = new Map<string, number>(), gOf = grpKey.map((k) => { let v = gIdx.get(k); if (v === undefined) gIdx.set(k, v = gIdx.size); return v; });
     // 층마다 따로 — 층 하나의 빛 총량을 그 층 안에서 되돌린다(층끼리 섞어 재면 세기 배율을 바꿨을 때 한 장으로 구운 것과 달라진다)
-    const lum = (l: number) => { const acc = new Float64Array(gIdx.size), dA = dLay[l], bA = bnc[l]!; for (let i = 0; i < N; i++) { const ci = chartOf[i]; if (ci < 0 || !has[i]) continue; const cc = list[ci].cell ?? cell; acc[gOf[ci]] += ((dA ? dA[i * 3 + 1] : 0) + bA[i * 3 + 1] * MULTI) * cc * cc; } return acc; };
+    const lum = (l: number) => { const acc = new Float64Array(gIdx.size), dA = dLay[l], bA = bnc[l]!; for (const i of AT) { const ci = chartOf[i]; if (!has[i]) continue; const cc = list[ci].cell ?? cell; acc[gOf[ci]] += ((dA ? dA[i * 3 + 1] : 0) + bA[i * 3 + 1] * MULTI) * cc * cc; } return acc; };
     const before = act.map(lum);
-    for (let i = 0; i < N; i++) {
-      if (chartOf[i] < 0) continue;
+    for (const i of AT) {
       const cv = cav[i], fs = 1 - 0.7 * (1 - cv * cv);
       for (const a of bAll) for (let c = 0; c < 3; c++) a[i * 3 + c] *= cv;
       for (const a of dAll) for (let c = 0; c < 3; c++) a[i * 3 + c] *= fs;
@@ -603,13 +663,13 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     act.forEach((l, li) => {
       const after = lum(l), k = new Float64Array(gIdx.size), dA = dLay[l], bA = bnc[l]!;
       for (let g = 0; g < k.length; g++) k[g] = after[g] > 0 ? Math.min(1.6, before[li][g] / after[g]) : 1;
-      for (let i = 0; i < N; i++) { const ci = chartOf[i]; if (ci < 0) continue; const f = k[gOf[ci]]; if (f === 1) continue; for (let c = 0; c < 3; c++) { if (dA) dA[i * 3 + c] *= f; bA[i * 3 + c] *= f; } }
+      for (const i of AT) { const f = k[gOf[chartOf[i]]]; if (f === 1) continue; for (let c = 0; c < 3; c++) { if (dA) dA[i * 3 + c] *= f; bA[i * 3 + c] *= f; } }
     });
   }
   // ---- 층 = 직접광 + 튄 빛 × 여러 번 튐. 라이트맵 = Σ 층 × 지금 배율(gain) — 세기 · 색은 다시 굽지 않고 바로(setSpaceGain)
   //   튄 빛 배열을 그대로 층 배열로 쓴다(새로 잡지 않는다)
   const lay = bnc, layAll = bAll;
-  for (const l of act) { const a = lay[l]!, dA = dLay[l]; for (let i = 0; i < N * 3; i++) a[i] = a[i] * MULTI + (dA ? dA[i] : 0); }
+  for (const l of act) { const a = lay[l]!, dA = dLay[l]; for (const ti of AT) for (let i = ti * 3; i < ti * 3 + 3; i++) a[i] = a[i] * MULTI + (dA ? dA[i] : 0); }
   // 창 · 문 부품 조각은 조각 안에서 한 번 더 고르게(반경 2칸 네 번 — 두 번은 옅은 점선이 남았다) — 창짝 · 문틀은 폭 5cm 안팎이라 텍셀(5.5cm)보다 좁고 틀 · 벽 두께와 몇 mm 틈으로 맞붙어,
   //   길이 방향으로 텍셀마다 표본이 틈 속 · 밖을 번갈아 맞아 밝은 점선이 생겼다(사용자 2026-11-23 「안방에 프레임봐봐 아직 라이트맵 이상해」 — 창짝을 숨기면 점선이 사라짐).
   //   이 부품들은 작아 그늘 모양을 담을 것이 없다 — 고르게 펴도 잃는 것이 없다. 다시 쓰는 조각(앞서 고른 값)은 아래 fromKeep 이 덮으니 두 번 고르지 않는다
@@ -640,11 +700,12 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
       }
     }
   }
+  step('모서리 · 문틀');
   stretch(); runAt = performance.now(); runTag = '마무리 계산(다시 쓸 값 · 면 평균 · 텍스처 값)';
   // 마무리 — 무거운 계산(텍셀 100만 개를 여러 번 훑는다)은 여기서 끊어 가며 지역 값으로 먼저 하고, 모듈 값을 바꾸고 화면에 거는 일만 맨 끝에 한 번에.
   //   예전엔 통째로 한 번에 돌아 굽기가 끝날 때마다 0.22 ~ 0.25초 화면이 멈췄다(2026-11-26 실측)
   if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
-  fromKeep((ti, d, o) => { for (const l of act) { const a = lay[l]!; for (let c = 0; c < 3; c++) a[ti * 3 + c] = d[o + 24 + l * 3 + c]; } });
+  fromKeep((ti, d, o, full) => { const p = full ? o + 24 : o; for (const l of act) { const a = lay[l]!; for (let c = 0; c < 3; c++) a[ti * 3 + c] = d[p + l * 3 + c]; } });
   // 구운 텍셀의 층별 평균(12 칸) — 아직 안 구운 조각 · 집 밖 조각 · 장 속 칸을 채운다. 층마다 채우므로 배율을 바꿔도 같이 따라간다
   const lsum = new Float64Array(12); let lnn = 0;
   for (let i = 0; i < N; i++) { if ((i & 65535) === 0 && due()) await pause(); if (has[i]) { for (const l of act) { const a = lay[l]!; for (let c = 0; c < 3; c++) lsum[l * 3 + c] += a[i * 3 + c]; } lnn++; } }
@@ -673,10 +734,10 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     }
   }
   // 다시 쓸 값(조각마다 텍셀 36칸) — 지역 목록으로 먼저 만들고, 모듈 값(keep · stageKeep)에는 맨 끝에 넣는다
-  const kpNew: { c: Chart; kp: Keep }[] = [];
+  const kpNew: { c: Chart; kp: Keep }[] = [], keepAll = !stageLeft && !!stagePrint && !saved;   // 마지막 단계 — 브라우저에 남길 것까지 모두
   if (houseMode) for (const c of list) {
     if (!c.box || c.pend || c.skip) continue;
-    if (!c.key && !(stageLeft && c.skey)) continue;
+    if (!c.key && !(c.skey && (stageLeft || keepAll))) continue;
     let kp = c.kept;
     if (!kp) {
       if (due()) await pause();
@@ -686,7 +747,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
         for (let k = 0; k < 12; k++) { d[o + k] = seed[ti * 12 + k]; d[o + 12 + k] = src2[ti * 12 + k]; }
         for (const l of act) { const a = lay[l]!; for (let k = 0; k < 3; k++) d[o + 24 + l * 3 + k] = a[ti * 3 + k]; }
       }
-      kp = { w: bx.w, h: bx.h, d };
+      kp = { w: bx.w, h: bx.h, d, st: 36 };
     }
     kpNew.push({ c, kp });
   }
@@ -694,21 +755,21 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) { const i = (dummy.y + y) * W + dummy.x + x; for (const l of act) { const a = lay[l]!; for (let c = 0; c < 3; c++) a[i * 3 + c] = lavg[l * 3 + c] * 0.5; } }
   // 텍스처 값(반정밀) — 지금 층 배율로 섞는다. compose 와 같은 식(끊어 가며). 그사이 배율이 바뀌었으면 맨 끝에서 한 번 더 섞는다
   const g0 = gains;
-  const half = new Uint16Array(N * 4), one = THREE.DataUtils.toHalfFloat(1), px = [0, 0, 0];
+  const half = new Uint16Array(N * 4), half16 = F16 ? new F16(half.buffer, 0, N * 4) : null, one = THREE.DataUtils.toHalfFloat(1), px = [0, 0, 0];
   // ---- 면별 평균 — 다음에 방을 새로 만들면 굽는 동안 그 면에 먼저 단다(provisionalSpaceAO)
   const by = new Map<string, number[]>(), all: number[] = new Array(16).fill(0);
-  const nameOf = list.map((c) => R[c.mesh].name);
+  const nameOf = list.map((c) => R[c.mesh].name), accOf: (number[] | undefined)[] = new Array(list.length);
   let mean = 0, meanL = 0;
   for (let i = 0; i < N; i++) {
     if ((i & 65535) === 0 && due()) await pause();
     px[0] = px[1] = px[2] = 0; let gb = 0, gl = 0;
     for (const l of act) { const a = lay[l]!, g = g0[l]; for (let c = 0; c < 3; c++) px[c] += a[i * 3 + c] * g[c]; const v = a[i * 3 + 1] * g[1]; if (l < 2) gb += v; else gl += v; }
-    for (let c = 0; c < 3; c++) half[i * 4 + c] = THREE.DataUtils.toHalfFloat(px[c]);
-    half[i * 4 + 3] = one;
+    if (half16) { half16[i * 4] = px[0]; half16[i * 4 + 1] = px[1]; half16[i * 4 + 2] = px[2]; half16[i * 4 + 3] = 1; }
+    else { for (let c = 0; c < 3; c++) half[i * 4 + c] = THREE.DataUtils.toHalfFloat(px[c]); half[i * 4 + 3] = one; }
     if (!has[i]) continue;
     mean += gb; meanL += gl;
     const ci = chartOf[i]; if (ci < 0) continue;
-    const nm = nameOf[ci]; let a = by.get(nm); if (!a) by.set(nm, a = new Array(16).fill(0));
+    let a = accOf[ci]; if (!a) { const nm = nameOf[ci]; a = by.get(nm); if (!a) by.set(nm, a = new Array(16).fill(0)); accOf[ci] = a; }
     for (const l of act) { const la = lay[l]!; for (let c = 0; c < 3; c++) { const v = la[i * 3 + c]; a[l * 3 + c] += v; all[l * 3 + c] += v; } }
     for (let c = 0; c < 3; c++) { const g = Math.log(px[c] + 1e-4); a[13 + c] += g; all[13 + c] += g; }
     a[12]++; all[12]++;
@@ -719,8 +780,11 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   const kinds = [...byName].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ${v}`).join(' · ');
   // 바꿔 끼울 재질 · 형상의 셰이더를 먼저 짓는다(render/prep.ts) — 입히고 나서 그리기가 지으면 1단계 직후 2.8초 멈췄다(2026-12-08).
   //   형상은 끝에서 제 사본(geos)으로 바꾸거나 같은 속성의 옛 사본에 값만 옮긴다 — 어느 쪽이든 속성 이름은 geos 와 같다
-  if (opts.prewarm) await opts.prewarm(R, geos);   // 그사이 다른 굽기가 시작됐으면 바로 아래에서 버린다
+  step('마무리');
+  if (early) await early;
+  if (opts.prewarm) await opts.prewarm(R, again ? R.map((m) => m.geometry) : geos);   // 그사이 다른 굽기가 시작됐으면 바로 아래에서 버린다
   // ── 여기부터 끝까지는 끊지 않는다 — 끊어 도는 사이 다른 굽기가 시작됐으면 버리고, 아니면 다시 쓸 값 · 면 평균 · 라이트맵을 한 번에 바꾼다
+  step('셰이더');
   stretch(); runAt = performance.now(); runTag = '입히기';
   if (my !== seq || R.some(m => !live(m))) { geos.forEach(g => g.dispose()); return null; }
   if (houseMode) {
@@ -733,6 +797,7 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
     for (const c of list) if (c.pend && c.key && keep.has(c.key)) nk.set(c.key, keep.get(c.key)!);
     keep = nk; keepDyn = dyn.isEmpty() ? null : dyn.clone(); prevKSig = kSig;
     if (!stageLeft) stageKeep = new Map();
+    if (keepAll) { const at = new Map(list.map((c, i) => [c, i])); storeLater(stagePrint, kpNew.map(({ c, kp }) => ({ k: pk[at.get(c)!], far: !!c.key, kp })), my); }
   }
   means = { by, all, g0 };
   const tex = new THREE.DataTexture(half, W, H, THREE.RGBAFormat, THREE.HalfFloatType);
@@ -746,18 +811,21 @@ export async function bakeSpaceAO(room: THREE.Object3D, extra: THREE.Object3D[],
   //   앞서 구운 제 사본(색인 없음 · 혼자 씀 · uv1 있음)이 그대로면 형상은 두고 uv1 값만 옮긴다 — 다시 구울 때마다 받는 면 수백 개의 형상을 새것으로 바꾸면
   //   옛 형상을 놓는 데 0.14초, 바꾼 다음 장에서 그리기 준비를 전부 다시 하느라 0.2 ~ 0.3초 화면이 멈췄다(2026-11-26 실측)
   const toFree: THREE.BufferGeometry[] = [];
-  R.forEach((m, i) => {
+  if (!again) R.forEach((m, i) => {
     const old = m.geometry, nu = geos[i].getAttribute('uv1') as THREE.BufferAttribute, ou = old.getAttribute('uv1') as THREE.BufferAttribute | undefined;
     if (old === srcGeo[i] && !old.index && !isShared(old) && ou && ou.array.length === nu.array.length) { (ou.array as Float32Array).set(nu.array as Float32Array); ou.needsUpdate = true; geos[i].dispose(); }
     else { m.geometry = geos[i]; if (!isShared(old)) toFree.push(old); }
   });
   freeLater(toFree);
+  prep = stageLeft ? { seq: my, R, geo: R.map((m) => m.geometry), sig: occSig, list, W, H, cell, dummy, nWall, nShell, key, print } : null;
   cur.tex = tex; cur.meshes = R; cur.lay = lay; onClear = clear;
   tex.needsUpdate = true;                    // 텍스처 값은 위에서 채웠다(그때 층 배율 g0)
   if (gains !== g0) compose();               // 끊어 섞는 사이 배율이 바뀌었다
   lap('입히기 — 재질(화면 쪽)');
   apply(R, tex, new Map(R.map((m) => [m, meanOf(m.name)])), fade);
   stretch();
+  step('입히기');
+  if (import.meta.env.DEV) console.info(`[시간표] 단계 ${stage + 1} · ${Math.round(performance.now() - t0)}ms = ${steps.join(' · ')}`);
   return `${stage || stageLeft ? `단계 ${stage + 1}(순위 ${level}${stageLeft ? ` · 남은 ${stageLeft}` : ' · 끝'}) · ` : ''}${qual.cell > CELL_MIN ? '성긴 판' : '고운 판'} · 면별 표본 [${kinds}]${nKept ? ` · 다시 쓴 텍셀 ${nKept}` : ''} · 작업자 ${WORKERS} · ${W}×${H} · 텍셀 ${Math.round(cell * 1000)}mm · 표본 ${texOf.length} · 벽 속 ${buried} · 가림 삼각형 ${d1.tris} · 빛 층 [${act.map((l) => ['해', '창', '메인', '다운'][l]).join(' · ')}] · 평균 조도(G) 해+창 ${(mean / Math.max(1, cnt)).toFixed(2)} · 조명 ${(meanL / Math.max(1, cnt)).toFixed(2)} · 준비 ${Math.round(tPrep)}ms · BVH ${d1.ms[0]}ms · 직접 ${d1.ms[1]}ms · 튄 빛 ${d2.ms[1]}ms · 전체 ${Math.round(performance.now() - t0)}ms`;
 }
 
@@ -782,7 +850,6 @@ function compose(only = -1) {
   }
   const a = only >= 0 ? lay[only] : null, g = only >= 0 ? gains[only] : [0, 0, 0], gr = g[0], gg = g[1], gb = g[2];
   // 반정밀로 — 브라우저에 Float16Array 가 있으면 그 배열에 바로 쓴다(변환을 브라우저가 한다 — 표 찾기보다 몇 배 빠르다)
-  const F16 = (globalThis as unknown as { Float16Array?: new (b: ArrayBufferLike, o: number, n: number) => { [i: number]: number } }).Float16Array;
   const MAXH = 65000;
   if (F16) {
     const f = new F16(d.buffer, d.byteOffset, d.length);
@@ -814,57 +881,56 @@ export function spaceLum(): ((texel: number) => number) | null {
   return (t) => { let v = 0; const o = t * 3; for (const u of use) v += u.a[o] * u.g[0] + u.a[o + 1] * u.g[1] + u.a[o + 2] * u.g[2]; return v / 3; };
 }
 
-/** 빈 텍셀(묻힘·여백)을 같은 조각의 채워진 이웃 평균으로 — 몇 번 반복해 번져 나간다 */
-async function dilate(maps: Float32Array[], has: Uint8Array, chartOf: Int32Array, W: number, H: number, st: number) {
-  // 빈 텍셀마다 합 배열을 새로 만들면(110만 텍셀 · 여덟 번) 쓰레기 치우기까지 겹쳐 열여섯 줄에 60ms 넘게 걸렸다(2026-11-26 실측) — 합 배열 하나를 돌려 쓰고 줄마다 끊는다
+type ChartBox = { ci: number; x: number; y: number; w: number; h: number };
+/** 표본이 없는 텍셀(벽 속 · 여백)을 같은 조각 안 이웃 평균으로 채운다(최대 8칸). 여러 지도를 한 번에 — 지도마다 st 칸. 조각끼리는 섞이지 않으므로 조각마다 따로, 구운 조각만 */
+async function dilate(maps: Float32Array[], has0: Uint8Array, boxes: ChartBox[], chartOf: Int32Array, W: number, st: number) {
+  // 빈 텍셀마다 합 배열을 새로 만들면 쓰레기 치우기까지 겹쳐 느렸다(2026-11-26 실측) — 합 배열 하나를 돌려 쓴다
   const M = maps.length, sum = new Float64Array(M * st);
-  for (let it = 0; it < 8; it++) {
-    const add: number[] = [];
-    for (let y = 0; y < H; y++) {
-      if (due()) await pause();
-      for (let x = 0; x < W; x++) {
-        const i = y * W + x, ci = chartOf[i]; if (has[i] || ci < 0) continue;
+  for (const { ci, x: bx, y: by, w, h } of boxes) {
+    if (due()) await pause();
+    const has = new Uint8Array(w * h); let left = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (by + y) * W + bx + x; if (has0[i]) has[y * w + x] = 1; else if (chartOf[i] === ci) left++; }
+    for (let it = 0; it < 8 && left; it++) {
+      const add: number[] = [];
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const k0 = y * w + x, i = (by + y) * W + bx + x; if (has[k0] || chartOf[i] !== ci) continue;
         let c = 0; sum.fill(0);
-        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
-          const j = yy * W + xx; if (!has[j] || chartOf[j] !== ci) continue;
+        for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+          if (!has[yy * w + xx]) continue;
+          const j = (by + yy) * W + bx + xx;
           for (let k = 0; k < M; k++) { const m = maps[k], o = k * st, jo = j * st; for (let q = 0; q < st; q++) sum[o + q] += m[jo + q]; }
           c++;
         }
         if (!c) continue;
         for (let k = 0; k < M; k++) { const m = maps[k], o = k * st, io = i * st; for (let q = 0; q < st; q++) m[io + q] = sum[o + q] / c; }
-        add.push(i);
+        add.push(k0);
       }
+      if (!add.length) break;
+      for (const k of add) has[k] = 1; left -= add.length;
     }
-    if (!add.length) break;
-    for (const i of add) has[i] = 1;
   }
 }
-/** 조각 안에서만 상자 번짐(반경 r, passes 번) */
-async function blurChart(m: Float32Array, chartOf: Int32Array, W: number, H: number, r: number, passes: number) {
-  const tmp = new Float32Array(m.length);
-  for (let p = 0; p < passes; p++) {
-    for (let y = 0; y < H; y++) { if ((y & 15) === 0 && due()) await pause(); for (let x = 0; x < W; x++) {
-      const i = y * W + x, ci = chartOf[i];
-      if (ci < 0) { tmp[i * 3] = m[i * 3]; tmp[i * 3 + 1] = m[i * 3 + 1]; tmp[i * 3 + 2] = m[i * 3 + 2]; continue; }
-      let a = 0, b = 0, c = 0, n = 0;
-      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
-        const j = yy * W + xx; if (chartOf[j] !== ci) continue;
-        a += m[j * 3]; b += m[j * 3 + 1]; c += m[j * 3 + 2]; n++;
+/** 조각 안에서만 상자 번짐(반경 r, passes 번) — 한 칸 지도 */
+async function blurChart(m: Float32Array, boxes: ChartBox[], chartOf: Int32Array, W: number, r: number, passes: number) {
+  for (const { ci, x: bx, y: by, w, h } of boxes) {
+    if (due()) await pause();
+    const tmp = new Float32Array(w * h);
+    for (let p = 0; p < passes; p++) {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let a = 0, n = 0;
+        for (let yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r); yy++) for (let xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx++) { const j = (by + yy) * W + bx + xx; if (chartOf[j] === ci) { a += m[j]; n++; } }
+        tmp[y * w + x] = n ? a / n : 0;
       }
-      tmp[i * 3] = a / n; tmp[i * 3 + 1] = b / n; tmp[i * 3 + 2] = c / n;
-    } }
-    m.set(tmp);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (by + y) * W + bx + x; if (chartOf[i] === ci) m[i] = tmp[y * w + x]; }
+    }
   }
 }
 
 /** 붙박이장 안 옷·소품 — 장 안에 갇혀 방 빛에 영향이 없는데 삼각형이 53만 개였다(실측). 장 몸통·도어는 가린다 */
 const SKIP_OCC = /^(slot-props|prop-garment)$/;
-/** 가림 형상 — 보이는 불투명 메시 전부(월드 삼각형) + 삼각형 반사율. 그늘판·그늘막·유리·선·빼라는 메시(공간 면)는 뺀다 */
-async function collectOcc(room: THREE.Object3D, extra: THREE.Object3D[], skip: Set<THREE.Object3D>, alive: () => boolean) {
+/** 가림 형상으로 셀 메시 — 보이는 불투명 메시 전부. 그늘판·그늘막·유리·선·빼라는 메시(공간 면)는 뺀다. 크기(꼭짓점 · 삼각형 수)를 먼저 세고 한 번에 채운다 */
+function occMeshes(room: THREE.Object3D, extra: THREE.Object3D[], skip: Set<THREE.Object3D>) {
   const ms: THREE.Mesh[] = []; let nv = 0, nt = 0;
-  const v = new THREE.Vector3();
   const addOcc = (o: THREE.Object3D) => o.traverse(x => {
     const m = x as THREE.Mesh;
     if (!m.isMesh || (m as any).isInstancedMesh || !m.geometry?.getAttribute('position') || skip.has(m)) return;
@@ -881,20 +947,59 @@ async function collectOcc(room: THREE.Object3D, extra: THREE.Object3D[], skip: S
     ms.push(m); nv += n; nt += Math.floor(n / 3);
   });
   addOcc(room); extra.forEach(addOcc);
-  // 크기를 먼저 세고 한 번에 채운다 — 숫자 배열에 하나씩 밀어 넣으면 42만 삼각형에서 0.38초 화면이 멈췄다(2026-11-25 실측). 메시마다 끊어 화면에 차례를 넘긴다
-  const pos = new Float32Array(nv * 3), alb = new Float32Array(nt * 3);
-  let po = 0, ao = 0;
+  return { ms, nv, nt };
+}
+/** 메시 묶음이 그대로인가 보는 지문 — 물체 · 형상 · 자리 · 색(재질은 환경맵 사본으로 바뀌기도 하므로 색으로 본다) */
+function sigOf(ms: THREE.Mesh[]) {
+  let a = ms.length, b = 7;
   for (const m of ms) {
-    if (due()) { await pause(); if (!alive()) return null; }
-    const src = m.geometry.getAttribute('position'), idx = m.geometry.index, n = idx ? idx.count : src.count, mw = m.matrixWorld;
+    a = (Math.imul(a, 31) + m.id) | 0; b = (Math.imul(b, 31) + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count)) | 0;
+    for (const e of m.matrixWorld.elements) a = (Math.imul(a, 31) + Math.round(e * 10000)) | 0;
+    for (const c of albedoOf(m)) b = (Math.imul(b, 31) + Math.round(c * 1000)) | 0;
+  }
+  return `${ms.length}:${a}:${b}`;
+}
+/** 메시 하나의 지문을 더한다 — 월드 좌표 0.1mm · 반사율. 물체가 들어온 순서가 달라도(모델을 받는 차례) 같은 집이면 같은 값 */
+function hashMesh(h: Uint32Array, p: Float32Array, a: number, b: number, al: number[], seed: number) {
+  let x = seed | 0, y = (b - a) | 0;
+  for (let i = a; i < b; i++) { const v = Math.round(p[i] * 10000); x = Math.imul(x ^ v, 0x01000193); y = (Math.imul(y, 31) + v) | 0; }
+  for (const c of al) { x = Math.imul(x ^ Math.round(c * 1000), 0x01000193); y = (Math.imul(y, 31) + Math.round(c * 1000)) | 0; }
+  mixIn(h, x, y);
+}
+/** 가림 형상 채우기 — 월드 삼각형(pos 의 po 부터) + 삼각형 반사율(alb 의 ao 부터) */
+async function collectOcc(ms: THREE.Mesh[], pos: Float32Array, po: number, alb: Float32Array, ao: number, hash: Uint32Array, alive: () => boolean) {
+  // 메시마다 끊어 화면에 차례를 넘긴다 — 한 번에 채우면 42만 삼각형에서 0.38초 화면이 멈췄다(2026-11-25 실측)
+  const v = new THREE.Vector3();
+  for (const m of ms) {
+    if (due()) { await pause(); if (!alive()) return false; }
+    const src = m.geometry.getAttribute('position'), idx = m.geometry.index, n = idx ? idx.count : src.count, mw = m.matrixWorld, p0 = po;
     for (let i = 0; i < n; i++) { v.fromBufferAttribute(src, idx ? idx.getX(i) : i).applyMatrix4(mw); pos[po++] = v.x; pos[po++] = v.y; pos[po++] = v.z; }
     const al = albedoOf(m); for (let t = 0; t < Math.floor(n / 3); t++) { alb[ao++] = al[0]; alb[ao++] = al[1]; alb[ao++] = al[2]; }
+    hashMesh(hash, pos, p0, po, al, 3);
   }
-  return { pos, alb };
+  return true;
+}
+/** 다 구운 라이트맵을 브라우저에 남긴다 — 화면이 한가해진 뒤, 끊어 가며 반정밀로. 그사이 다른 굽기가 시작됐으면 그만둔다 */
+function storeLater(print: string, items: { k: string; far: boolean; kp: Keep }[], my: number) {
+  window.setTimeout(() => void (async () => {
+    const charts: SavedChart[] = []; let n = 0;
+    for (const { k, far, kp } of items) { charts.push({ k, w: kp.w, h: kp.h, far, at: n }); n += kp.w * kp.h * (far ? 36 : 12); }
+    const data = new Uint16Array(n), f = F16 ? new F16(data.buffer, 0, n) : null;
+    for (let i = 0; i < items.length; i++) {
+      if (due()) await new Promise<void>((ok) => window.setTimeout(ok, 8));
+      if (due()) sliceAt = performance.now();
+      if (my !== seq) return;
+      const { far, kp } = items[i], at = charts[i].at, T = kp.w * kp.h, st = far ? 36 : 12, o0 = far || kp.st === 12 ? 0 : 24;
+      if (far && kp.st !== 36) return;
+      for (let t = 0; t < T; t++) for (let c = 0; c < st; c++) { const v = kp.d[t * kp.st + o0 + c]; if (f) f[at + t * st + c] = v; else data[at + t * st + c] = THREE.DataUtils.toHalfFloat(v); }
+    }
+    const ok = await saveLM(print, { charts, data });
+    if (import.meta.env.DEV) console.info(`[시간표] 라이트맵 저장 ${ok ? `${Math.round(n * 2 / 1e6)}MB` : '못 함'}`);
+  })(), 2500);
 }
 /** 표본을 작업자 수만큼 나눠 동시에. 가림 형상은 작업자가 열쇠로 기억해 2단계에선 다시 보내지 않는다(BVH 도 다시 짓지 않는다) */
 let lastShell = 0, sentKey = '', bulkN = 0;
-/** 작업자를 연다 — 0 → 1 → … → 11 로 이어 전달하는 통로(MessageChannel)를 같이 단다. 큰 배열(가림 형상 50MB · 튄 빛 씨앗 89MB)은 화면 스레드가 0 번에만
+/** 작업자를 연다 — 0 → 1 · 2 → 3 · 4 · 5 · 6 → … 두 갈래로 이어 전달하는 통로(MessageChannel)를 같이 단다. 큰 배열(가림 형상 50MB · 튄 빛 씨앗 89MB)은 화면 스레드가 0 번에만
  *  복사 없이 넘기고, 작업자끼리 다음으로 넘긴다(복사는 작업자 스레드에서). 예전엔 화면 스레드가 12 개에 하나씩 복사해 보내 보낼 때마다 20 ~ 85ms,
  *  굽기 단계마다 1.9초 화면이 멈췄다(2026-12-08 실측 — 사용자 「현재 PC사양이면 고품질에서 버벅이면 안되는거 아니야?」). 일부만 살아 있으면 다 닫고 새로 */
 function openWorkers() {
@@ -902,10 +1007,10 @@ function openWorkers() {
   for (const w of workers) w.terminate();
   workers.length = 0; sentKey = '';
   while (workers.length < WORKERS) workers.push(new Worker(new URL('./spaceao.worker.ts', import.meta.url), { type: 'module' }));
-  for (let k = 0; k + 1 < WORKERS; k++) {
+  for (let k = 1; k < WORKERS; k++) {
     const ch = new MessageChannel();
-    workers[k].postMessage({ link: 'next', port: ch.port1 }, [ch.port1]);
-    workers[k + 1].postMessage({ link: 'prev', port: ch.port2 }, [ch.port2]);
+    workers[(k - 1) >> 1].postMessage({ link: 'next', port: ch.port1 }, [ch.port1]);
+    workers[k].postMessage({ link: 'prev', port: ch.port2 }, [ch.port2]);
   }
 }
 /** 넘길 사본 — 부른 쪽이 원본을 계속 쓰므로. 잘라 복사하며 화면에 차례를 넘긴다(89MB 한 번에 17ms) */
@@ -917,34 +1022,43 @@ async function copyOut<T extends Float32Array | Int32Array>(a: T): Promise<T> {
 async function runJobs(key: string, geo: { occ: Float32Array; uv: Float32Array; alb: Float32Array; nShell: number } | null, smp: Float32Array, stride: number, extra: Record<string, unknown>, tix?: Int32Array, run = key) {
   openWorkers();
   if (geo) lastShell = geo.nShell;
-  const nS = smp.length / 6, per = Math.ceil(nS / WORKERS);
-  const ws = workers.slice(), ps: Promise<{ out: Float32Array; ms: number[]; tris: number }>[] = [];
+  const nS = smp.length / 6, ws = workers.slice(), ep = epoch, out = new Float32Array(nS * stride);
   // 큰 배열 묶음 — 0 번에 넘기면 작업자끼리 이어 전달한다(openWorkers). 작업은 묶음 번호로 짝을 찾는다
   const bulk = `${run}:${extra.mode}:${++bulkN}`;
   const { src, ...rest } = extra as { src?: Float32Array } & Record<string, unknown>;
   const big: Record<string, Float32Array> = geo ? (sentKey === key ? { uv: geo.uv } : { occ: geo.occ, uv: geo.uv, alb: geo.alb }) : {};
   if (src) big.src = src;
-  const give: Record<string, Float32Array> = {};
-  for (const [k, a] of Object.entries(big)) { give[k] = await copyOut(a); if (workers[0] !== ws[0]) return { out: new Float32Array(0), ms: [0, 0], tris: 0 }; }
+  const give: Record<string, Float32Array> = {}, dead = { out: new Float32Array(0), ms: [0, 0], tris: 0 };
+  for (const [k, a] of Object.entries(big)) { give[k] = await copyOut(a); if (epoch !== ep) return dead; }
   ws[0].postMessage({ bulkData: { bulk, ...give } }, Object.values(give).map((a) => a.buffer));
-  for (let k = 0; k < ws.length; k++) {
-    if (k && due()) { await pause(); if (workers[k] !== ws[k]) break; }
-    const w = ws[k];
-    ps.push(new Promise<{ out: Float32Array; ms: number[]; tris: number }>((ok, bad) => {
-    const id = `${run}:${extra.mode}:${k}`;
-    const stop = () => ok({ out: new Float32Array(0), ms: [0, 0], tris: 0 });
+  if (geo) sentKey = key;                              // 통로는 보낸 차례대로라, 이 굽기를 중간에 끊어도 다음 굽기는 같은 형상을 다시 보내지 않아도 된다
+  // 표본을 토막으로 — 작업자마다 두 개씩 걸어 두고 끝나는 대로 다음 토막을 준다. 예전엔 표본을 작업자 수로 똑같이 갈라, 빛이 많이 닿는 자리를 맡았거나
+  //   다른 프로그램에 코어를 뺏긴 작업자 하나를 나머지가 다 놀며 기다렸다(2026-12-22)
+  let at = 0, left = 0, build = 0, tris = 0; const busy = new Float64Array(ws.length), t0 = performance.now();
+  const ok = await new Promise<boolean>((done, bad) => {
+    const stop = () => done(false);
     pending.add(stop);
-    w.onmessage = e => { if (e.data.id === id) { pending.delete(stop); ok(e.data); } };
-    w.onerror = ev => { pending.delete(stop); sentKey = ''; bad(ev); };
-    const s = smp.slice(k * per * 6, Math.min(nS, (k + 1) * per) * 6);
-    const tx = tix?.slice(k * per, Math.min(nS, (k + 1) * per));
-    w.postMessage({ id, key, bulk, nShell: lastShell, ...rest, samples: s, tix: tx }, [s.buffer]);
-    }));
-  }
-  const parts = await Promise.all(ps);
-  if (geo) sentKey = key;
-  const out = new Float32Array(nS * stride); parts.forEach((p2, k) => out.set(p2.out, k * per * stride));
-  return { out, ms: [Math.max(...parts.map(p2 => p2.ms[0])), Math.max(...parts.map(p2 => p2.ms[1]))], tris: parts[0].tris };
+    const end = (v: boolean) => { pending.delete(stop); done(v); };
+    const feed = (w: Worker) => {
+      const i0 = at, i1 = Math.min(nS, at + CHUNK); if (i0 >= i1 || epoch !== ep) return;   // 끊은 굽기는 더 주지 않는다
+      at = i1; left++;
+      const s = smp.slice(i0 * 6, i1 * 6);
+      w.postMessage({ id: `${bulk}:${i0}`, i0, bulk, nShell: lastShell, ...rest, samples: s, tix: tix?.slice(i0, i1) }, [s.buffer]);
+    };
+    ws.forEach((w, k) => {
+      w.onmessage = (e) => {
+        const d = e.data as { id: string; out: Float32Array; ms: number[]; tris: number }, c = d.id.lastIndexOf(':');
+        if (d.id.slice(0, c) !== bulk) return;
+        out.set(d.out, +d.id.slice(c + 1) * stride); busy[k] += d.ms[1]; build = Math.max(build, d.ms[0]); tris = d.tris; left--;
+        feed(w); if (!left) end(true);
+      };
+      w.onerror = (ev) => { pending.delete(stop); sentKey = ''; bad(ev); };
+    });
+    for (let d = 0; d < 2; d++) for (const w of ws) feed(w);
+    if (!left) end(true);                              // 새로 구울 표본이 없다(모두 다시 쓴다)
+  });
+  if (!ok) return dead;
+  return { out, ms: [Math.round(build), Math.round(performance.now() - t0 - build)], tris: tris || (geo ? geo.occ.length / 9 : 0) };
 }
 
 // ---------------------------------------------------------------- 상품(가구) 라이트맵

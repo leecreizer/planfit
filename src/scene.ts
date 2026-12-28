@@ -93,6 +93,7 @@ import { COUNTER_TOP } from './kitchen3d';
 import { bakeSpaceAO, cancelSpaceAO, clearSpaceAO, provisionalSpaceAO, setKitchenLM, setSpaceGain, spaceAOTexture, spaceLayers, spaceLum, spaceStagesLeft, SPACE_FLAG, type LightIn, type SpaceAvg } from './render/spaceao';
 import { houseInsideBoxes, houseMerged, mergedViewOf, nearestSeg, roomsSeenFrom, syncMerged, type WallSeg } from './houseScene';
 import { houseLamps } from './houseLights';
+import { wardrobesPending } from './houseWardrobe';
 import { livingWindow, sunAzimuthFrom } from './houseSun';
 import { disposeTree, isShared, shared } from './dispose';
 import { perfSec } from './perfLog';   // 성능 기록(개발 서버 전용) — 그리기 순환 구간 시간
@@ -2195,10 +2196,16 @@ export class Stage {
     }
     await Promise.race([Promise.all(ps), new Promise((ok) => setTimeout(ok, maxMs))]);
   }
+  /** 부엌을 처음 짓는 중 — 그동안 라이트맵을 굽지 않는다(main rebuildKitchen 이 끝나면 끈다) */
+  kitchenSoon = false;
   scheduleSpaceAO() {
     clearTimeout(this.aoTimer);
     if (this.bakeHeld) return;
     if (this.mode !== 'raster' || !this.raster.post.spaceAO || !this.room) return;
+    // 처음 열 때 부엌이 서기 전에는 굽지 않는다 — 방만 구운 것은 부엌이 들어오면 통째로 버렸고(작업자를 닫고 처음부터), 그동안 작업자 12개가
+    //   부엌 원본 계산까지 늦췄다(2026-12-22 실측). 부엌을 달면(setKitchen — 부엌이 없는 집도 빈 묶음으로) 다시 온다. 짓다 실패하면 main 이 kitchenSoon 을 끈다
+    if (!this.kitchen && this.kitchenSoon) return;
+    if (wardrobesPending(this.room.group)) return;     // 붙박이장이 다 붙으면 다시 온다(houseWardrobes onAll)
     this.aoGen++;
     this.aoTimer = window.setTimeout(() => { this.aoRun = this.aoRun.then(() => this.bakeAO()); }, 600);
   }

@@ -188,8 +188,12 @@ function wardPlan(d: Design, room: HouseRoom, ignoreOff = false): { main: WardSp
 }
 /** 붙박이장 플래너가 그 가로로 장을 지을 수 있나(카탈로그 받기 전이면 된다고 본다) */
 const okW = new Map<string, boolean>();
+/** 카탈로그 없이 어림한 자리가 있었나 — 받은 뒤 방을 다시 지어야 한다(main). 예전엔 방문 모델이 늦게 와 다시 지을 때 우연히 맞았고, 그때도 카탈로그가 아직이면
+ *  지을 수 없는 가로(r7 1,350)로 남아 그 방 붙박이장이 통째로 비었다(2026-12-22 — 15번 열기에 3번) */
+let guessed = false;
+export const wardSpotsGuessed = () => guessed;
 function okWidth(typeId: number, w: number) {
-  if (!plSync) return true;
+  if (!plSync) { guessed = true; return true; }
   const k = `${typeId}|${Math.floor(w)}`;
   let v = okW.get(k);
   if (v == null) okW.set(k, (v = !!plSync.newDesign(typeId, Math.floor(w))));
@@ -305,7 +309,7 @@ function wardrobeOf(key: string, des: WardDesign): Promise<THREE.Object3D | null
 /** ㄱ자 — 모서리 코너장 + 옆 벽 장. 앞 장 묶음(w, 앞 장 왼쪽 끝 · 앞 장 방향) 안에 붙인다 — 문 열기 · 벽 숨김 · 누르기가 같이 간다.
  *  붙인 것은 userData.wardExtra(떠 있는 메뉴 · wardBuilt 가 건너뜀) */
 const cornerBuilt = new Map<string, Promise<Built | null>>();
-function addCorner(d: Design, sp: WardSpot, k: WardCorner, w: THREE.Group, g: THREE.Group, onReady?: () => void) {
+function addCorner(d: Design, sp: WardSpot, k: WardCorner, w: THREE.Group, g: THREE.Group, onReady?: () => void): Promise<void> {
   const local = (p: P2): [number, number] => { const dx = p[0] - sp.p0[0], dz = p[1] - sp.p0[1]; return [dx * sp.x[0] + dz * sp.x[1], dx * sp.n[0] + dz * sp.n[1]]; };
   const hold = (b: Built, x: number, z: number, ry: number) => {
     const h = new THREE.Group(); h.name = 'ward-extra'; h.userData.wardExtra = true;
@@ -313,7 +317,7 @@ function addCorner(d: Design, sp: WardSpot, k: WardCorner, w: THREE.Group, g: TH
     h.add(b.root); builtOf.set(h, b);
     w.add(h);
   };
-  void plannerOf().then(async (pl) => {
+  return plannerOf().then(async (pl) => {
     const m = wardDesignOf(d, pl, sp), r2 = wardDesignOf(d, pl, k.second);
     if (!m) return;
     const ck = `${sp.room.id}|${k.blind}|${m.des.typeId}|${m.des.doorColorId}`;
@@ -332,13 +336,22 @@ function addCorner(d: Design, sp: WardSpot, k: WardCorner, w: THREE.Group, g: TH
   });
 }
 
+/** 아직 붙지 않은 장이 있나 — 있으면 라이트맵 굽기를 미룬다(scene scheduleSpaceAO) */
+export const wardrobesPending = (room: THREE.Object3D) => ((room.getObjectByName('house-wardrobes')?.userData.pending as number | undefined) ?? 0) > 0;
 /** 집 모드 방 붙박이장 — 집 모드가 아니거나 놓을 벽이 없으면 null. 엔진 좌표(m) 묶음. 장은 받아 지은 뒤에 붙고 onReady 로 알린다.
  *  장 묶음 userData.wardRoom = 방 id(화면에서 눌러 고르기 — scene onPickWardrobe) */
-export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | null {
+export function houseWardrobes(d: Design, onReady?: () => void, onAll?: () => void): THREE.Group | null {
+  guessed = false;
   const sps = wardSpots(d);
   if (!sps.length || !d.houseAt) return null;
   const at = d.houseAt;
   const g = new THREE.Group(); g.name = 'house-wardrobes';
+  // 다 붙었나 세기 — 장은 방마다 따로 늦게 붙는다. 굽기가 먼저 시작되면 늦은 방 장의 그늘이 빠진 라이트맵이 그대로 남았다(2026-12-22). 못 지은 것도 끝난 것으로 센다
+  g.userData.pending = 0;
+  const track = (p: Promise<unknown>) => {
+    g.userData.pending++;
+    void p.catch((e) => console.warn('[붙박이장] 붙이기 실패', e)).then(() => { if (!--g.userData.pending && g.parent) onAll?.(); });
+  };
   for (const sp of sps) {
     if (sp.room.kind === 'dress') {
       // 드레스룸 — 붙박이장 대신 시스템장(사용자 2026-12-04 「드레스룸은 붙박이장 말고 시스템장이 배치되어야해」) · houseDress
@@ -347,15 +360,15 @@ export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | n
       const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.sysCloset = true;
       w.userData.houseWall = [...new Set([...lay.runs.flatMap((r) => r.walls), ...lay.corners.flatMap((c) => c.walls)])]; w.userData.label = `${roomLabel(d, sp.room)} 시스템장`;
       g.add(w);
-      buildDress(w, lay, at, () => { if (g.parent) onReady?.(); });
+      track(buildDress(w, lay, at, () => { if (g.parent) onReady?.(); }));
       continue;
     }
     const k = wardCornerOf(d, sp.room);
     const w = new THREE.Group(); w.name = 'wardrobe-' + sp.room.id; w.userData.wardRoom = sp.room.id; w.userData.houseWall = k ? [...new Set([...sp.walls, ...k.second.walls])] : sp.walls; w.userData.label = `${roomLabel(d, sp.room)} 붙박이장`;
     w.rotation.y = Math.atan2(sp.n[0], sp.n[1]);
     g.add(w);
-    if (k) addCorner(d, sp, k, w, g, onReady);
-    void plannerOf().then((pl) => {
+    if (k) track(addCorner(d, sp, k, w, g, onReady));
+    track(plannerOf().then((pl) => {
       const r = wardDesignOf(d, pl, sp);
       if (!r) { console.warn('[붙박이장] 이 자리에 만들 수 없음', sp.room.id, sp.w); return null; }
       // 자리 왼쪽 끝 + 공간 구조로 비운 만큼
@@ -366,7 +379,7 @@ export function houseWardrobes(d: Design, onReady?: () => void): THREE.Group | n
       w.add(root);
       setWardrobeOpen(w, 0);   // 닫힌 채로 — 소품 숨김 포함(열려 있으면 부르는 쪽 paintDoors 가 다시 연다)
       onReady?.();
-    });
+    }));
   }
   return g;
 }
