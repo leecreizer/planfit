@@ -2529,10 +2529,16 @@ export class Stage {
     }
     return this.sky;
   }
+  /** ④ 경로 추적에 장면을 넘긴다 — 준비되는 동안 앞 화면이 그대로 보인다 */
+  private sendGpuPt() {
+    void gpt!.showGpuPt(this.renderer as WebGPURenderer, this.scene, this.camera, this.renderer.toneMappingExposure)
+      .then((ok) => { if (ok) { this.invalidate(); this.onStatus?.('④ 경로 추적 · three-gpu-pathtracer — 절반 해상도 6샘플 + OIDN + FSR'); } })
+      .catch((e) => { console.error('[경로 추적]', e); if (this.mode === 'gpupt') { this.onFail?.('④ 경로 추적을 켜지 못했습니다'); void this.setMode('raster'); } });
+  }
   /** 장면이 바뀌었다 — 굽기 · 서펠이면 새 장면을 다시 넘긴다(MuTracer 는 자동 반영) */
   sceneChanged() {
     // ④ 경로 추적은 장면을 통째로 넘겨 BVH 를 짓는다 — 바뀌면 다시 넘긴다
-    if (this.mode === 'gpupt') { clearTimeout(this.resendTimer); this.resendTimer = window.setTimeout(() => { if (this.mode === 'gpupt') gpt?.showGpuPt(this.renderer as WebGPURenderer, this.scene, this.camera, this.renderer.toneMappingExposure); }, 300); return; }
+    if (this.mode === 'gpupt') { clearTimeout(this.resendTimer); this.resendTimer = window.setTimeout(() => { if (this.mode === 'gpupt') this.sendGpuPt(); }, 300); return; }
     if (this.mode !== 'bake' && this.mode !== 'surfel') return;
     // 굽기 — 옛 장면 결과는 바로 내리고 실시간 화면으로 바뀐 장면을 보인다(새로 구운 것이 볼 만해지면 다시 굽기 화면 — embed.ts ready)
     if (this.mode === 'bake') { this.embeds.forEach((h) => h.setActive(false)); this.invalidate(true); }
@@ -2618,8 +2624,8 @@ export class Stage {
       this.scene.updateMatrixWorld(true);
       m!.showMutracer(this.host, this.scene, this.camera, this.controls, (t) => this.onStatus?.(t), this.renderer.domElement);
     } else if (mode === 'gpupt') {
-      gpt!.showGpuPt(this.renderer as WebGPURenderer, this.scene, this.camera, this.renderer.toneMappingExposure);
-      this.onStatus?.('④ 경로 추적 · three-gpu-pathtracer — 절반 해상도 6샘플 + OIDN + FSR');
+      this.onStatus?.('④ 경로 추적 준비 중…');
+      this.sendGpuPt();
     } else if (mode === 'bake' || mode === 'surfel') await this.showEmbed(mode);
     else if (mode === 'sdfgi') {
       // ⑤ SDF GI — 장면(공간 · 장 · 가구)을 넘기고 거리장을 굽는다. 품질은 성능 단계를 따른다(저사양 low · 보통 medium · 고품질 high)

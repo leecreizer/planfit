@@ -298,6 +298,13 @@ export class OIDNDenoiser {
 			this._auxTarget.textures[ 0 ].name = 'output';
 			this._auxTarget.textures[ 1 ].name = 'normal';
 
+			// planfit: keep one MRT node. Its id is part of three's shader cache key, so a new node per pass
+			// rebuilt every material's shader each time (4.5s per denoise in a full house).
+			this._auxMRT = mrt( {
+				output: diffuseColor,
+				normal: vec4( normalView.mul( 0.5 ).add( 0.5 ), 1.0 ),
+			} );
+
 		}
 
 		const auxTarget = this._auxTarget;
@@ -310,12 +317,22 @@ export class OIDNDenoiser {
 		// the buffers are data rather than an image, so they must not be tone mapped
 		renderer.toneMapping = NoToneMapping;
 		renderer.setRenderTarget( auxTarget );
-		renderer.setMRT( mrt( {
-			output: diffuseColor,
-			normal: vec4( normalView.mul( 0.5 ).add( 0.5 ), 1.0 ),
-		} ) );
+		renderer.setMRT( this._auxMRT );
 
-		renderer.render( scene, camera );
+		// planfit: only albedo and normals are read, so skip building the lighting (the output is
+		// identical and the shaders are a fraction of the size).
+		const originalLighting = renderer.lighting.enabled;
+		renderer.lighting.enabled = false;
+
+		try {
+
+			renderer.render( scene, camera );
+
+		} finally {
+
+			renderer.lighting.enabled = originalLighting;
+
+		}
 
 		renderer.setMRT( originalMRT );
 		renderer.setRenderTarget( originalTarget );

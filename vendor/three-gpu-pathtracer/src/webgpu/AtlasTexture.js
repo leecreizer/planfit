@@ -401,7 +401,10 @@ export class AtlasTexture {
 
 		}
 
-		if ( info.length === 0 ) {
+		// planfit: the length is part of the shader text, so grow in steps of 64 rather than recompiling
+		// the kernels whenever a texture is added
+		const padded = Math.max( 1, Math.ceil( info.length / 64 ) ) * 64;
+		while ( info.length < padded ) {
 
 			info.push( new Vector4( 0, 0, 0, 0 ) );
 

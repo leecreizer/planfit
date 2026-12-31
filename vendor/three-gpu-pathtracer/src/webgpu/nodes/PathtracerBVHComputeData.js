@@ -7,6 +7,7 @@ import { getTextureHash } from '../../core/utils/sceneUpdateUtils.js';
 import { sampleTexelFunc } from './utils.wgsl.js';
 import { getSurfaceRecordFunc } from './material.wgsl.js';
 import { AtlasTexture } from '../AtlasTexture.js';
+import { packSceneSteps } from './packScene.js';
 
 const _colorVec = new Vector4();
 const transformStruct = new StructTypeNode( {
@@ -60,33 +61,34 @@ export class PathtracerBVHComputeData extends BVHComputeData {
 
 	updateUvAttributesFromScene() {
 
+		// planfit: upload only the uv channels some texture reads. Models carry up to eight unused sets,
+		// and every extra one widened all vertices and changed the shader text, which recompiled the
+		// kernels (3.6s) as soon as such a model appeared. "uv" and "uv1" are always present.
 		const { attributes } = this;
-		const keys = new Set( [ 'color' ] );
-		for ( let i = 0; i < 8; i ++ ) {
-
-			const key = i === 0 ? 'uv' : 'uv' + i;
-			delete attributes[ key ];
-			keys.add( key );
-
-		}
-
+		const channels = new Set( [ 0, 1 ] );
 		this.getRootObject().traverse( c => {
 
-			if ( c.geometry ) {
+			for ( const material of [ c.material ].flat() ) {
 
-				for ( const key in c.geometry.attributes ) {
+				for ( const key in material ) {
 
-					if ( keys.has( key ) ) {
-
-						attributes[ key ] = 'vec4f';
-
-					}
+					const value = material[ key ];
+					if ( value && value.isTexture ) channels.add( value.channel & 7 );
 
 				}
 
 			}
 
 		} );
+
+		attributes.color = 'vec4f';
+		for ( let i = 0; i < 8; i ++ ) {
+
+			const key = i === 0 ? 'uv' : 'uv' + i;
+			delete attributes[ key ];
+			if ( channels.has( i ) ) attributes[ key ] = 'vec4f';
+
+		}
 
 	}
 
@@ -179,7 +181,7 @@ export class PathtracerBVHComputeData extends BVHComputeData {
 
 		const { textureAtlas, storage, fns } = this;
 		const textures = textureAtlas.texture;
-		const textureInfo = uniformArray( textureAtlas.textureInfo, 'uvec4' );
+		const textureInfo = uniformArray( textureAtlas.textureInfo, 'uvec4' ).setName( 'bvh_textureInfo' ); // planfit: a fixed name keeps the shader text the same for every scene
 
 		// build the single sampleTexel bound to this instance's textureInfo node
 		const sampleTexel = sampleTexelFunc( textureInfo, texture( textures ) );
@@ -447,6 +449,13 @@ export class PathtracerBVHComputeData extends BVHComputeData {
 
 	update() {
 
+		for ( const _ of this.updateSteps() );
+
+	}
+
+	// planfit: "update" split so a caller can spread it over several frames
+	*updateSteps() {
+
 		const { structs } = this;
 		const attr = new StorageBufferAttribute( new Uint8Array(), structs.material.getLength() );
 		this.storage.materials = storage( attr, structs.material ).toReadOnly().setName( 'bvh_materials' );
@@ -456,7 +465,7 @@ export class PathtracerBVHComputeData extends BVHComputeData {
 		// the material indices are written with the transforms
 		this.updateMaterialsMap();
 
-		super.update();
+		yield* this.packSteps();
 
 		// build the channel -> uv lookup now that the geometry struct (and its uv members) exist
 		this.updateUvSampleFunction();
@@ -467,6 +476,12 @@ export class PathtracerBVHComputeData extends BVHComputeData {
 
 		this.bvhMap.clear();
 		this.useTransparencyRaycastFn();
+
+	}
+
+	packSteps() {
+
+		return packSceneSteps( this );
 
 	}
 

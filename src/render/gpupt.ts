@@ -7,7 +7,8 @@ import type { WebGPURenderer } from 'three/webgpu';
 import { WebGPUPathTracer, OIDNDenoiser, FSRUpscaler } from '../../vendor/three-gpu-pathtracer/src/webgpu/index.js';
 import { Upscaler } from '../../vendor/pmndrs-upscaler/dist/index.js';
 import { initUNetFromURL } from 'oidn-webgpu';
-import { glowPassesLight, SentScene, visibleOnly } from './ptscene';
+import { glowPassesLight, SentScene, visibleList, visibleOnly } from './ptscene';
+import { applyPt, dropPt, preparePt } from './ptbvh';
 
 /** 예제 denoise.js 의 params 그대로 */
 export const GPUPT = { renderScale: 0.5, maxSamples: 6, denoise: true, upscale: true, sharpness: 1 };
@@ -19,7 +20,9 @@ let pt: PT | null = null;
 let den: InstanceType<typeof OIDNDenoiser> | null = null;
 let saved: { tm: THREE.ToneMapping; exp: number } | null = null;
 let owner: WebGPURenderer | null = null;
-const sent = new SentScene();
+let sent = new SentScene();
+/** 넘긴 장면이 있어 그려도 되는가 — 켜는 동안(첫 장면 준비)은 앞 실시간 화면을 그대로 둔다 */
+let ready = false;
 
 function make(renderer: WebGPURenderer) {
   if (pt) return pt;
@@ -35,50 +38,58 @@ function make(renderer: WebGPURenderer) {
   (window as any).__gpupt = pt;
   return pt;
 }
+const now = () => performance.now(), breathe = () => new Promise<void>((r) => setTimeout(r));
 /** 장면을 넘긴다 — 밝기 0 인 채움 조명(조명 개수 고정용 10여 개)은 빼고. 경로 추적은 조명을 무작위로 골라 샘플하므로
- *  꺼진 조명도 샘플을 나눠 가져가 노이즈가 더디게 걷혔다 */
-function capture(p: PT, scene: THREE.Scene, camera: THREE.Camera) {
-  const off: THREE.Light[] = [];
-  scene.traverse(o => { const l = o as THREE.Light; if (l.isLight && l.visible && !(l as THREE.AmbientLight).isAmbientLight && l.intensity <= 0) { l.visible = false; off.push(l); } });
+ *  꺼진 조명도 샘플을 나눠 가져가 노이즈가 더디게 걷혔다.
+ *  한 번에 하면 2 ~ 3초 멈추므로 SLICE 씩 나눠 한다 — 그동안 앞 장면을 계속 그린다. false = 그 사이 필요 없어졌다(live) */
+const SLICE = 20;
+async function capture(p: PT, scene: THREE.Scene, camera: THREE.Camera, live: () => boolean) {
   glowPassesLight(scene);
-  try { visibleOnly(scene, () => p.setScene(scene, camera)); } finally { off.forEach(l => (l.visible = true)); }
-  sent.mark(scene);
+  applyPt(scene);
+  const next = new SentScene(), list = visibleList(scene), steps = (p as any).setSceneSteps(scene, camera) as Generator<void>;
+  next.mark(scene);   // 시작할 때 모습 — 넘기는 사이 움직인 문은 다음 syncGpuPt 가 맞춘다
+  const lights: THREE.Light[] = [];
+  scene.traverse((o) => { const l = o as THREE.Light; if (l.isLight && !(l as THREE.AmbientLight).isAmbientLight) lights.push(l); });
+  for (;;) {
+    const off = lights.filter((l) => l.visible && l.intensity <= 0), t = now();
+    off.forEach((l) => (l.visible = false));
+    try { if (visibleOnly(scene, () => { while (now() - t < SLICE) if (steps.next().done) return true; return false; }, list)) break; }
+    finally { off.forEach((l) => (l.visible = true)); }
+    await breathe();
+    if (!live()) return false;
+  }
+  sent = next;
+  return true;
 }
 /** 켠 뒤 보임 · 자리가 바뀌었으면 따라간다(카메라 쪽 벽 · 위에서 본 천장 · 도어). false = 안 넘긴 것이 드러났다 — 장면을 다시 넘겨야 한다 */
 export function syncGpuPt(scene: THREE.Scene) {
-  if (!pt) return true;
+  if (!pt || !ready) return true;
   const c = sent.check(scene);
   if (c !== 'same') pt.updateTransforms();
   return c !== 'missing';
 }
 
-/** 미리 준비 — 실사를 켜기 전 한가할 때. 켜는 순간 걸리던 첫 비용(실측 1600×1100): 경로 추적 셰이더 컴파일 ~4.5초 ·
- *  OIDN 신경망 받기·짓기 3.9초 · 보조 버퍼(알베도·법선) 셰이더 0.9초. 공식 예제는 이것을 로딩 화면 뒤에서 치른다(그래서 「2초」).
- *  done = 한 장 그린 실시간 화면을 다시 그리게 */
-export async function prewarmGpuPt(renderer: WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, done: () => void) {
-  const p = make(renderer);
-  const net = (den as any)._initUNet(true) as Promise<unknown>;     // 가중치 받기·파이프라인 — 그동안 아래 컴파일
-  capture(p, scene, camera);
-  p.renderSample();                                                  // 경로 추적 셰이더 컴파일
-  (den as any)._renderAuxiliaryBuffers(64, 64);                      // 보조 버퍼(MRT) 재질 변형 컴파일
-  p.reset();
-  done();
-  await net;
-}
-
-/** 켜기 — 장면을 통째로 넘긴다(BVH 를 짓는다). 장면이 바뀌면 다시 부른다 */
-export function showGpuPt(renderer: WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, exposure: number) {
-  const p = make(renderer);
+let req = 0;
+/** 켜기 · 장면이 바뀌었을 때(도어를 열어 소품이 드러남 · 편집) — 새 형상의 BVH 는 작업자에서, 버퍼로 묶기는 여러 프레임에 나눠 하고 다 되면 바꾼다.
+ *  예전엔 한 번에 해서 도어를 처음 열 때 화면이 17초 멈췄다(2026-12-28). false = 그 사이 더 새 요청이 왔거나 껐다 */
+export async function showGpuPt(renderer: WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, exposure: number) {
+  const p = make(renderer), id = ++req, live = () => id === req && pt === p;
+  await preparePt(scene, p.commonAttributes);
+  if (!live() || !await capture(p, scene, camera, live)) return false;
   if (!saved) saved = { tm: renderer.toneMapping, exp: renderer.toneMappingExposure };
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = exposure;
-  capture(p, scene, camera);
+  ready = true;
+  // 숨긴 것(닫힌 장 속 옷 · 소품)도 뒤에서 미리 — 도어를 열면 바로 넘길 수 있게
+  void preparePt(scene, p.commonAttributes, true);
+  return true;
 }
 export function hideGpuPt(renderer: WebGPURenderer) {
+  req++; ready = false;
   if (saved) { renderer.toneMapping = saved.tm; renderer.toneMappingExposure = saved.exp; saved = null; }
 }
 /** 매 프레임 — 다 쌓이면(6 샘플 + 노이즈 제거) 마지막 그림만 다시 내보낸다 */
-export function renderGpuPt() { pt?.renderSample(); }
+export function renderGpuPt() { if (ready) pt?.renderSample(); }
 export const gpuPtCamera = () => pt?.updateCamera();
 /** 다 그렸는지 — 모든 화소가 샘플을 다 쌓고 노이즈 제거 · 서서히 보이기까지 끝났으면 같은 그림을 다시 내보낼 필요가 없다
  *  (캔버스가 마지막 그림을 그대로 보여 준다). 노이즈 제거 완료는 라이브러리 내부 상태(complete)를 읽는다 */
@@ -105,6 +116,7 @@ function storageBuffersOf(root: unknown): object[] {
 /** 경로 추적을 통째로 놓는다(BVH · 텍스처 묶음 · OIDN 신경망 · FSR · 저장 버퍼) — 끄고 한동안 다시 안 켤 때. 다시 켜면 처음부터 */
 export function disposeGpuPt() {
   if (!pt) return;
+  req++; ready = false; dropPt();
   const bufs = storageBuffersOf(pt);
   try { pt.dispose(); } catch (e) { console.warn('[경로 추적] 정리', e); }
   const attrs = (owner as any)?._attributes;

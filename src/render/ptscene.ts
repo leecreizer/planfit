@@ -4,10 +4,16 @@
 // 넘긴 뒤 보임이 바뀌어도 라이브러리는 다시 읽지 않으므로(장면을 다시 넘겨야 한다) 빼도 결과는 같다
 import type * as THREE from 'three';
 
+/** 넘길 물건 목록 — 여러 프레임에 나눠 넘길 때 처음 목록을 끝까지 쓴다(그 사이 문이 열려도 앞뒤가 어긋나지 않게) */
+export function visibleList(scene: THREE.Object3D) {
+  const list: THREE.Object3D[] = [];
+  scene.traverseVisible((o) => { if (!(o as THREE.Line).isLine && !(o as THREE.Points).isPoints) list.push(o); });
+  return list;
+}
 /** fn 을 도는 동안 장면 훑기(traverse)가 보이는 물건만 지나가게 한다. 선 · 점도 뺀다 — 라이브러리가 지나가는 형상마다 색인(index)을 붙이는데,
  *  선(문 여는 자리 표시 등)에 붙으면 이미 지은 실시간 셰이더와 어긋나 실시간으로 돌아온 뒤 화면이 멈췄다(LineStrip 오류) */
-export function visibleOnly<T>(scene: THREE.Object3D, fn: () => T): T {
-  scene.traverse = (cb) => scene.traverseVisible((o) => { if (!(o as THREE.Line).isLine && !(o as THREE.Points).isPoints) cb(o); });
+export function visibleOnly<T>(scene: THREE.Object3D, fn: () => T, list = visibleList(scene)): T {
+  scene.traverse = (cb) => list.forEach(cb);
   try { return fn(); } finally { delete (scene as Partial<THREE.Object3D>).traverse; }
 }
 

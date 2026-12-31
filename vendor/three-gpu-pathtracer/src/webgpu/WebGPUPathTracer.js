@@ -652,11 +652,21 @@ export class WebGPUPathTracer {
 	 */
 	setScene( scene, camera ) {
 
+		for ( const _ of this.setSceneSteps( scene, camera ) );
+
+	}
+
+	// planfit: "setScene" split so a caller can spread it over several frames. The previous scene keeps
+	// rendering until the last step, and dropping the generator part way leaves it untouched.
+	*setSceneSteps( scene, camera ) {
+
 		scene.updateMatrixWorld( true );
 		camera.updateMatrixWorld();
 
 		// Build BVH for each mesh geometry
-		scene.traverse( child => {
+		const children = [];
+		scene.traverse( child => children.push( child ) );
+		for ( const child of children ) {
 
 			if ( this.generateMissingAttributes && child.geometry?.isBufferGeometry ) {
 
@@ -694,11 +704,14 @@ export class WebGPUPathTracer {
 
 			}
 
-		} );
+			yield;
+
+		}
 
 		// Build TLAS and compute functions
 		const bvhData = new PathtracerBVHComputeData( scene );
-		bvhData.update();
+		yield* bvhData.updateSteps();
+		yield;
 		bvhData.textureAtlas.setTextures( this._renderer, bvhData.textures );
 
 		if ( this._bvhData ) {
